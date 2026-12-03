@@ -14,7 +14,7 @@
 - **Extends:** [ADR-0009](0009-live-climate-control.md) (live climate control: the optimizer writes space heating)
   and [ADR-0006](0006-decouple-heat-pump-comfort-from-battery-price-optimisation.md).
 - **Implementation (v1):** `climate/vacation.py` (the window, the schedule, the horizon, the contract object),
-  `climate/shadow.py` (`decide`, `decision_hours`), `service/climate_shadow.py` (window records, refit pause,
+  `climate/shadow.py` (`decide`, `decision_hours`), `service/climate_shadow.py` (window records, refit window,
   forced re-decision), `service/climate_actuator.py` (guard and vacation hold), `service/runtime.py` (helpers,
   re-decision on a change, summary), `climate/plan_export.py`, `service/metrics.py`, `service/config.py`
   (`climate_shadow.vacation`), `docs/schemas/climate-plan-v1.json`. The homelab half (the two helpers, a cancel
@@ -122,8 +122,9 @@ override. A window that starts inside the horizon is the mirror of optimum start
 - The model is unchanged in v1 (`q0` and `D` kept). Its bias makes the warm-up late, not early; the 2 h margin,
   the hourly replan and the floor override from `ready_at` absorb it.
 - Every window is recorded (`climate_vacations`, closed at a cancel or a change with its effective end), so a
-  restart remembers it. The weekly refit of `ua`/`q0` **pauses** while a vacation overlaps its trailing window or
-  is under way; the last parameters stay.
+  restart remembers it. The weekly refit of `ua`/`q0` first **paused** while a vacation overlapped its trailing
+  window or was under way (the last parameters stayed); since 2026-12-03 it
+  [leaves the vacation days out instead](#amendment-2026-12-03-refit-leaves-the-vacation-days-out).
 - Decision records carry `inputs.vacation`, score records `vacation_phase`. Leaving vacation days out of the
   gate is a **declared deviation** from [the 2026-27 preregistration](../planning/climate-preregistration-2026-27.md),
   still to be written there (after the first vacation).
@@ -597,3 +598,40 @@ All under the 20 s limit; the live `solve_duration_seconds` histogram stays the 
 when the model says (later than `latest_start` by design), so the slack can stay negative through a warm-up that the
 model expects to finish in time. Whether the plan should be made to reach the return comfort `(factor - 1) t_fast`
 early (more kWh) is for the owner after the next trip. With the three-node model the two nearly coincide on this trip.
+
+## Amendment 2026-12-03 (refit leaves the vacation days out)
+
+**Problem.** The weekly `ua`/`q0` re-estimation of the current two-state model paused while a vacation
+overlapped its 28-day window, so after the first vacation (Leave 2026-11-25, Return 2026-12-02) the parameters
+would have stayed until about 2026-12-30, four weeks of a changing season on a frozen fit.
+
+**Decision.** The refit runs on schedule and takes the days of its window except the vacation days
+(`shadow.refit(skip_days=...)`, `shadow_gates.vacation_days(..., settle_days=...)` over the recorded
+`climate_vacations` windows, the same helper the gate uses):
+
+- the local days from the Leave day to the Return day inclusive (the same days as the gate, declared deviation 2);
+- plus `climate_shadow.vacation.refit_settle_days` (default 1) local days after the Return day. The refit is
+  air-only with the slab projected out of every 48 h segment, so the warm-up's stored heat does not need a
+  margin, but the day after the Return is the first occupied day of a house that was just brought to the hall's
+  day minimum and whose slow walls (ADR-0011) are still releasing the warm-up's heat: not a normal day. One day,
+  not more: the days after it are the ordinary occupied days the refit is for. (The Return day itself, which ends
+  at the Return, already holds the warm-up.)
+
+A cancelled or changed window counts to its effective end. **Minimum-data guard:** when the exclusion leaves fewer
+than `climate_shadow.vacation.refit_min_days` (10) valid days in the window the last refit stays, nothing is
+written, `/status` `climate_shadow.refit_paused` reads `vacation_too_few_days` (log line once) and the check is
+repeated at the next decision. A window that is thin without a vacation is not the guard's business (the refit
+behaves as before). The refit record carries `window.days` and `window.vacation_days_excluded`.
+
+**Preregistration.** The weekly re-estimation is part of the model under test (section 2): declared deviation 3
+in [the preregistration](../planning/climate-preregistration-2026-27.md#6-declared-deviations-after-go-live).
+The gate's model, thresholds and scoring are unchanged.
+
+**Offline check** (the cached live window 2026-10-20 to 2026-12-03, the data path of
+`climate_vacation_followup.py`, refit at 2026-12-03 on the 28 days before it; prior `ua` 0.079, `q0` 0.315, live
+refit of 2026-11-26 0.074 and 0.378): with the 8 vacation days in the window the fit gives `ua` 0.043 and `q0`
+0.020 (the occupancy-gain bias this amendment removes; the telemetry-gap days make it worse), with them out (20
+valid days) `ua` 0.129 and `q0` 0.894. Refits on clean windows in the same data move a lot as well (`ua` 0.057 to
+0.092, `q0` 0.24 to 0.48), so the refit is noisy at this window length; the first refit after the deploy is
+expected to shift the parameters visibly, and the settling day could not be checked (the data ends on the first
+day after the Return). Both are read at the next vacation follow-up (every refit is a `climate_models` record).

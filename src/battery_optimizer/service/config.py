@@ -1234,6 +1234,8 @@ _VACATION_KEYS = (
     "walls_prior",
     "recovery_factor",
     "recovery_max_horizon_hours",
+    "refit_settle_days",
+    "refit_min_days",
 )
 #: The models ``climate_shadow.vacation.model`` may select (ADR-0011).
 VACATION_MODELS = ("air_slab_walls", "air_slab")
@@ -1370,6 +1372,12 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
         not isinstance(walls_prior, str) or not re.fullmatch(r"[0-9a-f]{6,}", walls_prior)
     ):
         raise ValueError(f"service config: {name}.walls_prior must be a prior id (hex) or null")
+    settle = _int(raw.get("refit_settle_days", d.refit_settle_days), f"{name}.refit_settle_days", 0)
+    if settle > 7:
+        raise ValueError(f"service config: {name}.refit_settle_days must be at most 7")
+    min_days = _int(raw.get("refit_min_days", d.refit_min_days), f"{name}.refit_min_days", 1)
+    if min_days > 28:
+        raise ValueError(f"service config: {name}.refit_min_days must be at most 28")
     return VacationSettings(
         enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
         start_entity=entities["start_entity"],
@@ -1384,6 +1392,8 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
         dhw_switch=dhw_switch,
         model=str(model),
         walls_prior=walls_prior,
+        refit_settle_days=settle,
+        refit_min_days=min_days,
     )
 
 

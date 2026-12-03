@@ -1099,7 +1099,7 @@ def test_resume_and_gates_keep_one_lineage(tmp_path):
 
 def test_a_new_mpc_config_keeps_the_last_refit_of_the_same_prior(tmp_path):
     """A new lineage (MPC config change) resumes the prior's last refit instead of refitting at
-    once, which could read a vacation the weekly refit is paused for; another prior's is never
+    once, off the weekly schedule; another prior's is never
     taken, and a refit of this lineage wins."""
     sink = ShadowSink(tmp_path)
     job = make_job(tmp_path, FakeSamples(MIDNIGHT - timedelta(days=12), MIDNIGHT))

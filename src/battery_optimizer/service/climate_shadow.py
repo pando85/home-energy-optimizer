@@ -243,14 +243,14 @@ class ClimateShadowJob:
         self.redecide_foreign = redecide_foreign
         self.refit_at: datetime | None = None
         #: Vacation windows seen (ADR-0010), start -> effective end (UTC), from the
-        #: ``climate_vacations`` records: the weekly refit pauses while one overlaps its window.
+        #: ``climate_vacations`` records: the weekly refit leaves their days out.
         self.vacations: dict[datetime, datetime] = {}
         #: The recorded ``ready_at`` of each window in :attr:`vacations` (start -> ready_at), for
         #: the battery's empty-house load profile.
         self.vacation_ready: dict[datetime, datetime] = {}
         #: The window of the previous run, to record a cancel or a change.
         self._vacation_last: vacation.VacationWindow | None = None
-        #: Why the last due refit was not run (``vacation``), else ``None``.
+        #: Why the last due refit was not run (``vacation_too_few_days``), else ``None``.
         self.refit_paused: str | None = None
         #: The earliest warm-up start that has begun, per window (sticky, for the phase).
         self._recovery: dict[tuple[str, str], datetime] = {}
@@ -288,8 +288,8 @@ class ClimateShadowJob:
         models = [m for m in every if self._own(m)]
         if not models:
             # a new MPC config (a new lineage) keeps the prior's last refit: its parameters do not
-            # depend on the MPC config, and refitting at once could read a vacation the weekly
-            # refit is paused for (ADR-0010); the next refit follows the usual schedule
+            # depend on the MPC config, and refitting at once would only repeat the weekly step
+            # off its schedule (ADR-0010); the next refit follows the usual schedule
             models = [m for m in every if m.get("prior_id") == self.prior.prior_id]
         self.model = max(models, key=lambda m: m["valid_from"]) if models else None
         if self.model is not None and self.model.get("written_at"):
@@ -677,33 +677,39 @@ class ClimateShadowJob:
             return None
         return {str(r): float(t) for r, t in minimum.items()}
 
-    def _vacation_in_window(self, today: date, now: datetime) -> bool:
-        """A vacation overlaps the refit's trailing window (``window_days`` local days before
-        *today*) or is under way."""
-        days = int(self.cfg.model.reestimate.window_days)
-        first = datetime.combine(today - timedelta(days=days), datetime.min.time(), tzinfo=self.tz)
-        return any(
-            start < now and end > first and end > start for start, end in self.vacations.items()
-        )
-
     def _maybe_refit(
         self, d, today: date, now: datetime, read: vacation.VacationRead | None = None
     ) -> None:
         every = int(self.cfg.model.reestimate.every_days)
+        skip = shadow_gates.vacation_days(
+            self.vacations.items(),
+            self.tz,
+            settle_days=self.settings.vacation.refit_settle_days,
+        )
         if self.model is not None:
             due = date.fromisoformat(self.model["valid_from"]) + timedelta(days=every)
             if today < due:
                 self.refit_paused = None
                 return
-            if self._vacation_in_window(today, now):
-                # an empty house has no occupancy gains: refitting ua/q0 on it would bias the model
-                # for weeks after the return, so the last parameters stay (ADR-0010)
+            # an empty house has no occupancy gains: ua/q0 are refitted without the vacation days
+            # (Leave day to Return day inclusive, plus the settling days after it), not paused for
+            # the weeks the days stay in the trailing window (ADR-0010).  Too few days left: the
+            # last parameters stay and the reason is recorded.
+            window, skipped = shadow.refit_window(d, self.cfg, today, skip)
+            left = int(np.count_nonzero(window))
+            if skipped and left < int(self.settings.vacation.refit_min_days):
                 if self.refit_paused is None:
-                    log.info("climate shadow refit paused: a vacation is in its window")
-                self.refit_paused = "vacation"
+                    log.info(
+                        "climate shadow refit kept: %d valid days left after leaving %d vacation "
+                        "days out (minimum %d)",
+                        left,
+                        len(skipped),
+                        self.settings.vacation.refit_min_days,
+                    )
+                self.refit_paused = "vacation_too_few_days"
                 return
         self.refit_paused = None
-        model = shadow.refit(self.prior, d, self.cfg, today)
+        model = shadow.refit(self.prior, d, self.cfg, today, skip_days=skip)
         model["kind"] = "climate_model"
         model["mpc_config_sha256"] = self.cfg.sha256
         model["climate_config_sha256"] = self.ccfg.sha256
@@ -785,6 +791,7 @@ class ClimateShadowJob:
             "last_run_at": at,
             "last_refit_at": self.refit_at,
             "refit_paused": self.refit_paused,
+            "refit_window": (self.model or {}).get("window"),
             "heat_pump_telemetry_age_s": (self.heat_pump_telemetry or {}).get("age_s"),
             "walls": None
             if self.walls_prior is None
