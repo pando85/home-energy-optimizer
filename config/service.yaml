@@ -475,6 +475,13 @@ climate_shadow:
     # The comfort penalty of the slots from ready_at to Return is this many times the normal one
     # (soft: never infeasible): a shortfall at the return is essentially never optimal.
     return_penalty_factor: 10.0
+    # The AppDaemon hot-water control's enable helper (ADR-0010 amendment 2026-12-03): switched off at
+    # Leave and on again at ready_at (or when the window is cancelled or becomes invalid) by the
+    # climate actuator, only when it is allowed to write (climate_actuation live, the owner's select
+    # live) and only if the optimizer switched it off.  dry_run records the intended write only.
+    dhw_switch:
+      enabled: true
+      entity: input_boolean.appdaemon_dhw_enable
   # Observer fast restart (ADR-0010 amendment 2026-12-03): after a data gap restarts the observer,
   # the LIVE decision plans again once the observer is this many 15-minute slots old (1 to 96).  Its
   # error decays by about 0.8 per slot: on 722 replayed restarts (2026-10 to 2026-12) the 24 h

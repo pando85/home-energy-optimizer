@@ -160,6 +160,16 @@ ops: [shadow service](service.md#climate-shadow-track-b2).
 | `max_days` | `60` (at most 366) | A longer window is rejected (`too_long`) |
 | `return_penalty_factor` | `10` (1 to 1000) | The comfort penalty of the slots from `ready_at` to Return (the return comfort) is this many times the normal one. Soft, so never infeasible; 1 is the plain penalty ([ADR-0010 amendment 2026-12-03](adr/0010-vacation-mode.md#amendment-2026-12-03-return-target)) |
 
+`climate_shadow.vacation.dhw_switch` ([ADR-0010 amendment 2026-12-03 (hot-water switch)](adr/0010-vacation-mode.md#amendment-2026-12-03-hot-water-switch)):
+the AppDaemon hot-water control's enable helper, switched **off at Leave and on at `ready_at`** by the climate
+actuator. Off by default in code, on in the committed `config/service.yaml`; it writes only when the actuator may
+write (`climate_actuation.mode: live` and the owner's select `live`; `dry_run` records the intended write only).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `dhw_switch.enabled` | `false` (committed file: `true`) | `false`: the helper is neither read nor written, and not in the write allowlist |
+| `dhw_switch.entity` | `input_boolean.appdaemon_dhw_enable` | An `input_boolean`; must not be the kill switch, the legacy toggle or any other entity of `climate_actuation` / `actuation` |
+
 Two more keys of `climate_shadow` (live decision only; [ADR-0010 amendment 2026-12-03](adr/0010-vacation-mode.md#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss),
 [shadow service](service.md#climate-shadow-track-b2)):
 

@@ -25,6 +25,11 @@ turns it into a desired state:
   writes nothing but the heartbeat (a write could not be confirmed), a guard override still writes
   ``Heat+DHW``.  No usable room reading keeps the normal fallback, and from
   ``ready_at - lookahead_hours`` on the normal fallback applies again (amendment 2026-12-03).
+* **Vacation hot water (ADR-0010, amendment 2026-12-03).**  With ``vacation.dhw_switch`` enabled
+  the actuator also switches the AppDaemon hot-water control's enable helper **off at Leave** and
+  **on at ``ready_at``** (:mod:`.dhw_switch`): edge-triggered, remembered across restarts, never
+  switched on unless the optimizer switched it off, under the same guards as every other write
+  (``dry_run`` records the intended write only).  It is independent of the heating decision.
 * A Home Assistant restart is not a loss of control: after the session drops and syncs again, or
   while the mode sensor is unavailable (the room readings too, right after a restart), the actuator
   **holds** (writes nothing but the heartbeat, guard reason ``restart_grace``) for
@@ -80,6 +85,7 @@ from battery_optimizer.climate import vacation as vac
 
 from .clock import Clock
 from .config import ClimateActuationSettings
+from .dhw_switch import Decision, DhwSwitchState, decide
 from .entity_store import EntityState, EntityStore, parse_ha_state
 from .ha_guard import (
     CLIMATE_HEAT_MODE_OPTIONS,
@@ -89,6 +95,8 @@ from .ha_guard import (
 
 __all__ = [
     "ACTUATOR_MODES",
+    "DHW_SWITCH_ACTIONS",
+    "DHW_SWITCH_ROLE",
     "FALLBACK_REASONS",
     "GUARD_REASONS",
     "HEAT_OFF",
@@ -158,6 +166,11 @@ FALLBACK_REASONS: tuple[str, ...] = (
 #: Why a plan-driven mode or water write was held back by a machine limit.
 HOLD_REASONS: tuple[str, ...] = ("min_on", "min_off", "water_interval")
 WRITE_ROLES: tuple[str, ...] = ("heat_mode", "water_target")
+#: A failed hot-water switch write is tried again no sooner than this (a later tick).
+DHW_RETRY_S = 300.0
+#: The role of the vacation hot-water switch write (counted in its own metric family).
+DHW_SWITCH_ROLE = "dhw_switch"
+DHW_SWITCH_ACTIONS: tuple[str, ...] = ("off", "on")
 WRITE_FAILURE_REASONS: tuple[str, ...] = ("ha_error", "readback_timeout", "forbidden")
 #: Values of the owner-select label on the metrics (anything else is ``other``).
 OWNER_STATES: tuple[str, ...] = ("live", "shadow", "off", "other", "missing")
@@ -165,6 +178,7 @@ OWNER_STATES: tuple[str, ...] = ("live", "shadow", "off", "other", "missing")
 Sender = Callable[[str, str, str, Mapping[str, Any] | None], Awaitable[None]]
 Refresher = Callable[[tuple[str, ...]], Awaitable[None]]
 Recorder = Callable[[datetime, dict[str, Any]], Awaitable[None]]
+Persister = Callable[[dict[str, Any]], Awaitable[bool]]
 
 
 @dataclass(frozen=True)
@@ -220,7 +234,8 @@ class Write:
     entity_id: str
     domain: str
     service: str
-    #: ``input_select.select_option`` only.
+    #: ``input_select.select_option``: the option; ``input_boolean``: ``on`` / ``off`` (the state
+    #: the write leaves, not sent).
     option: str | None = None
     #: ``input_number.set_value``: an integer degC; ``input_datetime.set_datetime``: a timestamp.
     value: float | None = None
@@ -234,6 +249,8 @@ class Write:
             return {"option": self.option}
         if self.domain == "input_number":
             return {"value": self.value}
+        if self.domain == "input_boolean":
+            return {}
         return {"timestamp": self.value}
 
     def validate(self) -> None:
@@ -247,6 +264,11 @@ class Write:
             value = self.value
             if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
                 raise ForbiddenHACallError(f"climate actuator: water value {value!r} refused")
+        elif self.domain == "input_boolean":
+            if (self.service, self.option) not in (("turn_on", "on"), ("turn_off", "off")):
+                raise ForbiddenHACallError(
+                    f"climate actuator: {self.service!r} to {self.option!r} refused"
+                )
         elif self.domain == "input_datetime":
             value = self.value
             ok = isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -331,6 +353,8 @@ class ClimateActuator:
         synced: Callable[[], bool] | None = None,
         vacation: vac.VacationSettings | None = None,
         tz: ZoneInfo | None = None,
+        dhw_state: DhwSwitchState | None = None,
+        persist_dhw: Persister | None = None,
     ) -> None:
         if settings.mode not in ACTUATOR_MODES:
             raise ValueError(f"climate actuator mode must be one of {ACTUATOR_MODES}")
@@ -352,6 +376,19 @@ class ClimateActuator:
         self.vacation_hold: str | None = None
         #: The last valid vacation window read, kept while the helpers are unavailable.
         self._last_window: vac.VacationWindow | None = None
+        #: The vacation hot-water switch (ADR-0010 amendment 2026-12-03): the helper, what
+        #: survives a restart, how to save it, and what the last tick intended.
+        self._dhw_entity: str | None = (
+            vacation.dhw_switch.entity
+            if vacation is not None and vacation.enabled and vacation.dhw_switch.enabled
+            else None
+        )
+        self.dhw_state = dhw_state or DhwSwitchState()
+        self._persist_dhw = persist_dhw
+        self._dhw_dirty = False
+        self.dhw_intended = "none"
+        self.dhw_reason: str | None = None
+        self._dhw_retry_at: datetime | None = None
 
         #: The last tick found itself permitted to write (select live, legacy off, synced): only
         #: then does a select leaving ``live`` or a shutdown write the safe state.
@@ -522,6 +559,7 @@ class ClimateActuator:
             e.water_request,
             self._owner_entity,
             e.legacy_enable,
+            *((self._dhw_entity,) if self._dhw_entity else ()),
         )
         try:
             await self._refresh(wanted)
@@ -683,6 +721,16 @@ class ClimateActuator:
         if self._metrics is not None:
             getattr(self._metrics, family).labels(**labels).inc()
 
+    def _count_write(self, write: Write, result: str) -> None:
+        """Count a write: the heat pump's roles in ``climate_actuator_writes``, the hot-water
+        switch in its own family."""
+        if write.role == DHW_SWITCH_ROLE:
+            self._count(
+                "climate_vacation_dhw_switch_writes", action=write.option or "", result=result
+            )
+        else:
+            self._count("climate_actuator_writes", entity=write.role, result=result)
+
     def _fail(self, write: Write, reason: str, exc: BaseException | None) -> None:
         detail = f": {type(exc).__name__}: {exc}" if exc is not None else ""
         self.last_error = f"{write.role} {write.domain}.{write.service} {reason}{detail}"[:500]
@@ -695,11 +743,23 @@ class ClimateActuator:
         if write.role == "heat_mode":
             state = self._state(e.observed_mode)
             return state is not None and state.available and state.state.strip() == write.option
+        if write.role == DHW_SWITCH_ROLE:
+            state = self._state(write.entity_id)
+            return (
+                state is not None
+                and state.available
+                and state.state.strip().lower() == write.option
+            )
         value = self._numeric(e.water_request)
         return value is not None and write.value is not None and abs(value - write.value) <= 0.5
 
+    def _readback_entity(self, write: Write) -> str:
+        if write.role == DHW_SWITCH_ROLE:
+            return write.entity_id
+        return self.ents.observed_mode if write.role == "heat_mode" else self.ents.water_request
+
     async def _readback(self, write: Write) -> bool:
-        entity = self.ents.observed_mode if write.role == "heat_mode" else self.ents.water_request
+        entity = self._readback_entity(write)
         deadline = self._clock.now() + timedelta(seconds=self.settings.readback_timeout_s)
         polls = 0
         while True:
@@ -715,10 +775,10 @@ class ClimateActuator:
 
     def _simulate(self, write: Write) -> None:
         """dry_run: remember the state this write would leave on the entity that is read back."""
-        entity = self.ents.observed_mode if write.role == "heat_mode" else self.ents.water_request
+        entity = self._readback_entity(write)
         old = self._state(entity)
         now = self._clock.now()
-        value = write.option if write.role == "heat_mode" else write.value
+        value = write.option if write.role in ("heat_mode", DHW_SWITCH_ROLE) else write.value
         self._simulated[entity] = parse_ha_state(
             {
                 "entity_id": entity,
@@ -760,17 +820,20 @@ class ClimateActuator:
             write.validate()
         except ForbiddenHACallError as exc:
             self._fail(write, "forbidden", exc)  # a bug: never sent, never retried
-            self._count("climate_actuator_writes", entity=write.role, result="failed")
+            self._count_write(write, "failed")
             await self._log_write(write, "failed", self._clock.now())
             return "failed"
         if write.role == "water_target":
             self._last_water_write_at = self._clock.now()  # sent or not, never again within 15 min
         if self.mode == "dry_run":
-            self._count("climate_actuator_writes", entity=write.role, result="dry_run")
+            self._count_write(write, "dry_run")
             self._simulate(write)
             await self._log_write(write, "dry_run", self._clock.now())
             return "dry_run"
-        for attempt in range(self.settings.max_attempts):
+        # the hot-water switch is retried on later ticks, never inside one (it must not hold up
+        # the heating ticks)
+        attempts = 1 if write.role == DHW_SWITCH_ROLE else self.settings.max_attempts
+        for attempt in range(attempts):
             if attempt:
                 await self._clock.sleep(_RETRY_PAUSE_S)
             last = self._last_write_at.get(write.entity_id)
@@ -792,11 +855,11 @@ class ClimateActuator:
             if await self._readback(write):
                 now = self._clock.now()
                 self.last_confirmed_write_at[write.role] = now
-                self._count("climate_actuator_writes", entity=write.role, result="ok")
+                self._count_write(write, "ok")
                 await self._log_write(write, "ok", now)
                 return "ok"
             self._fail(write, "readback_timeout", None)
-        self._count("climate_actuator_writes", entity=write.role, result="failed")
+        self._count_write(write, "failed")
         await self._log_write(write, "failed", self._clock.now())
         return "failed"
 
@@ -846,6 +909,76 @@ class ClimateActuator:
         writes, self.holds, self.not_direct_mode = self._plan_writes(desired, r, now)
         return await self._apply(writes)
 
+    # ------------------------------------------------------------------ vacation hot water
+
+    def _dhw_current(self) -> str | None:
+        """The helper's state, ``on`` or ``off``; ``None`` when missing, unavailable or odd."""
+        state = self._state(self._dhw_entity)
+        if state is None or not state.available:
+            return None
+        value = state.state.strip().lower()
+        return value if value in ("on", "off") else None
+
+    async def _save_dhw_state(self) -> None:
+        """Persist the switch state (live only: a dry run never keeps a state a live run would
+        trust); a failed save is retried at the next tick that changes or finds it unsaved."""
+        if self.mode != "live" or self._persist_dhw is None:
+            return
+        try:
+            self._dhw_dirty = not await self._persist_dhw(self.dhw_state.to_json())
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the write must still go on
+            log.error("climate actuator hot-water switch state not saved: %s", exc)
+            self._dhw_dirty = True
+
+    async def _dhw_switch_tick(
+        self, r: _Readings, now: datetime, *, controlled: bool
+    ) -> list[dict[str, Any]]:
+        """The vacation hot-water switch: the intended state is always worked out (and exposed);
+        a state change or a write only while the actuator is permitted to write."""
+        if self._dhw_entity is None:
+            return []
+        decision: Decision = decide(self.dhw_state, r.vacation, now, self._dhw_current())
+        self.dhw_intended = decision.intended
+        if not controlled:
+            self.dhw_reason = None
+            return []
+        if decision.state != self.dhw_state:
+            self.dhw_state = decision.state
+            if decision.reason is not None:
+                log.info("climate actuator hot-water switch reason=%s (no write)", decision.reason)
+                self.dhw_reason = decision.reason
+            await self._save_dhw_state()
+        elif self._dhw_dirty:
+            await self._save_dhw_state()
+        if decision.action is None:
+            return []
+        retry = self._dhw_retry_at
+        if retry is not None and now < retry:
+            return []
+        assert decision.after is not None
+        current = self._dhw_current()
+        write = Write(
+            DHW_SWITCH_ROLE,
+            self._dhw_entity,
+            "input_boolean",
+            "turn_off" if decision.action == "off" else "turn_on",
+            option=decision.action,
+            reason=decision.reason or "",
+            old=current,
+        )
+        self.dhw_reason = decision.reason
+        result = await self._execute(write)
+        record = {**write.to_dict(), "result": result}
+        if result == "failed":
+            self._dhw_retry_at = self._clock.now() + timedelta(seconds=DHW_RETRY_S)
+            return [record]
+        self._dhw_retry_at = None
+        self.dhw_state = decision.after
+        await self._save_dhw_state()
+        return [record]
+
     # ------------------------------------------------------------------ the tick
 
     async def tick(self, ctx: ClimateContext) -> dict[str, Any]:
@@ -863,6 +996,7 @@ class ClimateActuator:
         reasons: list[str] = []
         writes: list[dict[str, Any]] = []
         heartbeat: str | None = None
+        controlled = False
         self.holds = ()
         self._grace_hold = None
         if ctx.ha_synced and self._was_unsynced:  # a resync: the grace for a restarting HA starts
@@ -895,9 +1029,13 @@ class ClimateActuator:
                 self.desired = None
         else:
             self.in_control = True
+            controlled = True
             heartbeat, writes = await self._tick_in_control(ctx, r)
         if self._grace_hold is not None:
             reasons.append("restart_grace")
+        writes += await self._dhw_switch_tick(
+            r, now, controlled=controlled and self._grace_hold is None
+        )
         if not self.in_control:
             self._grace_since = None
             self.vacation_hold = None
@@ -1142,6 +1280,7 @@ class ClimateActuator:
             "not_direct_mode": self.not_direct_mode,
             "observed": r.to_dict(),
             "writes": writes,
+            "dhw_switch": self._dhw_view(),
             "sent": self.mode == "live",
             "heartbeat": heartbeat,
             "alert": self.alert,
@@ -1159,6 +1298,7 @@ class ClimateActuator:
             record["alert"],
             record["in_control"],
             tuple(record["holds"]),
+            repr(record["dhw_switch"]),
         )
         changed = signature != self._signature
         self._signature = signature
@@ -1166,6 +1306,21 @@ class ClimateActuator:
             return
         with contextlib.suppress(Exception):
             await self._record(at, record)
+
+    def _dhw_view(self) -> dict[str, Any] | None:
+        """The vacation hot-water switch for the records and ``GET /status`` (``None``: off)."""
+        if self._dhw_entity is None:
+            return None
+        return {
+            "entity": self._dhw_entity,
+            "intended": self.dhw_intended,
+            "off_by_optimizer": self.dhw_state.off_by_optimizer,
+            "pending_off": self.dhw_state.pending_start is not None,
+            "handled_start": self.dhw_state.handled_start,
+            "reason": self.dhw_reason,
+            "retry_at": None if self._dhw_retry_at is None else self._dhw_retry_at.isoformat(),
+            "state_saved": not self._dhw_dirty,
+        }
 
     def view(self) -> dict[str, Any]:
         """The actuator state for ``GET /status``."""
@@ -1189,6 +1344,7 @@ class ClimateActuator:
             "not_direct_mode": self.not_direct_mode,
             "floor_override_rooms": sorted(self.breached),
             "vacation_hold": self.vacation_hold,
+            "dhw_switch": self._dhw_view(),
             "observed": self._read(self._clock.now()).to_dict() if self.last_tick_at else None,
             "alert": self.alert,
             "last_error": self.last_error,
@@ -1224,6 +1380,10 @@ class ClimateActuator:
             "floor_override_rooms": 0 if r is not None and r.absent else len(self.breached),
             "guard_override_rooms": len(self.breached) if r is not None and r.absent else 0,
             "vacation_fallback_active": 1.0 if self.vacation_hold is not None else 0.0,
+            "dhw_switch_intended": self.dhw_intended if self._dhw_entity is not None else None,
+            "dhw_switch_off_by_optimizer": None
+            if self._dhw_entity is None
+            else (1.0 if self.dhw_state.off_by_optimizer else 0.0),
             "desired_heating": flag(desired.heating) if desired else None,
             "desired_water_celsius": desired.water_c if desired else None,
             "observed_heating": None

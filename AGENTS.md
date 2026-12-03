@@ -76,7 +76,10 @@ just release           # cut a release (see the release skill)
   are the same kind and the same gate, only with `climate_actuation.mode: live` and the owner's
   `input_select.climate_optimizer_mode` at `live`: `input_select.select_option` on `input_select.heishamon_heatmode`
   (`Heat+DHW` or `DHW`), `input_number.set_value` on `input_number.heishamon_heatshift_z1` (integer 20 to 35 degC) and
-  `input_datetime.set_datetime` on `input_datetime.climate_optimizer_heartbeat`, never DHW, heater, boost,
+  `input_datetime.set_datetime` on `input_datetime.climate_optimizer_heartbeat`, and with
+  `climate_shadow.vacation.dhw_switch.enabled` `input_boolean.turn_on/off` on that one helper
+  (`input_boolean.appdaemon_dhw_enable`, the vacation hot-water switch of
+  [ADR-0010](docs/adr/0010-vacation-mode.md#amendment-2026-12-03-hot-water-switch)), never DHW, heater, boost,
   sterilization, cooling or setpoints. Do not widen it, do not add any other service call, Modbus, REST write
   or device, and never make `live` a default. The other exception is the non-mutating
   `weather.get_forecasts` query (with `return_response`) of the passive forecast archive, allowed only by the

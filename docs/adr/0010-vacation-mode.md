@@ -266,7 +266,9 @@ Agreed directions, not built:
 - **Gate exclusion:** write the declared deviation into the preregistration and leave vacation days out of the
   comfort and energy scores (done, [amendment 2026-12-03 (post-vacation plan)](#amendment-2026-12-03-post-vacation-plan)).
 - **Retire `comfort_away`:** remove `climate_shadow.entities.away` and `inputs.away` (done, same amendment).
-- **Hot water:** recommended: move DHW into the optimizer (one writer of the heat pump, ADR-0009; DHW and space
+- **Hot water** (step 1 built by the [amendment 2026-12-03 (hot-water switch)](#amendment-2026-12-03-hot-water-switch):
+  the optimizer switches the AppDaemon control off at Leave and on at `ready_at`; the rest stays open):
+  recommended: move DHW into the optimizer (one writer of the heat pump, ADR-0009; DHW and space
   heating share the compressor; reheat by COP, not price, under ADR-0006, the battery covers price). The
   alternative, retiring AppDaemon `dhw_control.py` and letting the optimizer switch DHW off, needs a new allowlisted
   write anyway (`switch.aquarea_holiday_mode`, main power or a `Heat`-only mode). During an absence: no boost, and a
@@ -474,3 +476,45 @@ its own plan records.
 
 **Open.** The 28-day window still holds the empty days after the Return; the warm-up's heat is under-forecast
 (no exported plan electricity); a changed always-on load makes an old recorded profile wrong (`max_age_days`).
+
+## Amendment 2026-12-03 (hot-water switch)
+
+Owner decision 2026-12-03, step 1 of the hot-water direction of
+[After the first vacation](#after-the-first-vacation). During the first vacation the owner switched the AppDaemon
+hot-water control off by hand (`input_boolean.appdaemon_dhw_enable`): with it off no forced hot-water cycles run and
+the heat pump keeps the tank on its own control, about 1.5 kWh of electricity a day in an empty house. The
+optimizer now does it.
+
+**Decision.** The climate actuator writes that one helper, edge-triggered:
+
+1. **Leave.** At the first tick inside `[start, ready_at)` of a window whose `start` it has not handled, a switch
+   that reads `on` is written `off`. One that already reads `off` is the owner's choice: left alone, logged
+   (`already_off`), and never written `on` later.
+2. **`ready_at`.** If, and only if, the optimizer switched it off, it is written `on` at `ready_at`, which makes the
+   control register that day's cycles again (a cycle due in the current hour is forced at once; the tank is
+   otherwise on the heat pump's own control) before the Return. The same happens at once when the window is cancelled,
+   rejected or moved out of the absence (`window_cleared`, `window_changed`). Unavailable helpers keep the last
+   window as before, so a restarting Home Assistant does not switch it back on.
+3. **The owner wins.** A switch read `on` while the optimizer holds it off is the owner's toggle: the optimizer lets
+   go and writes nothing more (`owner_override`). Nothing is written every tick, so a manual toggle sticks.
+4. **Remembered.** `service/v1/state/climate_dhw_switch.json` records that the optimizer holds it off, and, before
+   the write, that an off write is under way. A restart mid-vacation therefore neither writes `off` again nor
+   forgets the `on`, and a write of unknown outcome is settled by what the helper reads next.
+5. **Same guards as every actuator write.** Only with `climate_actuation.mode: live`, the owner's select `live`,
+   the legacy toggle off, a synced session and outside the restart grace. With the select not `live` nothing is
+   written and the gauge `climate_vacation_dhw_switch_intended{state}` shows the intent; `dry_run` records the
+   intended write and sends nothing. A failed write (one attempt per tick, confirmed on the helper's own state)
+   is counted in `climate_vacation_dhw_switch_writes_total{action,result}`, retried no sooner than 5 min later and
+   stays owed until it lands; every write is a `climate_actuation_write` record with role `dhw_switch`.
+
+**Allowlist (the one widening).** `input_boolean.turn_on`/`turn_off` on the one configured helper, no
+`service_data`, only with `climate_shadow.vacation.dhw_switch.enabled` (config `dhw_switch: {enabled, entity}`;
+default off in code, on in the committed file) and `climate_actuation.mode: live`. The kill switch, the legacy
+toggle, the owner's select and every other `input_boolean` stay refused, and the config rejects any of them as the
+entity. It does not touch the heat pump's DHW (the force-DHW switch, the tank target, sterilization): those stay
+with AppDaemon. The write path stays one writer per entity: AppDaemon only reads the helper (its own cycles stop
+and start on its changes).
+
+**Not done.** No hot-water boost or sterilization planning; DHW still belongs to `dhw_control.py` outside the
+absence. A sterilization cycle before the Return, the heat pump's own control while the helper is off, and moving DHW
+into the optimizer remain the open directions above.

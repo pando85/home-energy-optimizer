@@ -25,6 +25,8 @@ Layout (partitioned by **UTC** day, so a DST day is never split or doubled)::
                                                        outcome and pause
     service/v1/state/virtual_battery.json              the virtual battery's SOC (mutable)
     service/v1/state/full_charge.json                  the full-charge scheduler's state (mutable)
+    service/v1/state/climate_dhw_switch.json           the vacation hot-water switch's state
+                                                       (mutable, climate_actuation live only)
     service/v1/state/thermal.json                      the thermal model's parameters and refit
                                                        record (only with planning.thermal on)
     service/v1/state/thermal_samples.json              its one-minute temperature / power buffer
@@ -165,6 +167,9 @@ class ShadowSink:
             path.rename(aside)
         except OSError:
             pass
+
+    def save_climate_dhw_switch(self, state: dict[str, Any]) -> None:
+        self._save_state(self._state_path("climate_dhw_switch"), state)
 
     def save_thermal(self, state: dict[str, Any]) -> None:
         self._save_state(self._state_path("thermal"), state)

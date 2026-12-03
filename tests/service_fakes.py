@@ -291,7 +291,7 @@ class FakeHAServer:
             entity = message["target"]["entity_id"]
             data = message.get("service_data") or {}
             at = datetime.now(UTC)
-            if message["domain"] == "switch":
+            if message["domain"] in ("switch", "input_boolean"):
                 value: Any = "on" if message["service"] == "turn_on" else "off"
             elif message["domain"] in ("number", "input_number"):
                 value = data["value"]
