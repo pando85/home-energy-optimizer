@@ -160,6 +160,10 @@
             {"type": "null"}
           ],
           "description": "Per room, the comfort the plan holds from ready_at up to the return (degC): the normal schedule's minimum at the return (the day minimum when the return is in or at the edge of the day window, else the floor). null without a valid window or in a record written before the 2026-12-03 amendment of ADR-0010. Optional: a consumer that does not know it ignores it."
+        },
+        "planning_model": {
+          "enum": ["air_slab", "air_slab_walls", null],
+          "description": "The thermal model that planned the decision (ADR-0011): air_slab_walls (the three-node vacation model) while a vacation is active and the service selects it, else air_slab (the current model). null when not known: the summary read from the helpers, or a record written before ADR-0011. Optional: a consumer that does not know it ignores it."
         }
       }
     }

@@ -77,6 +77,20 @@ diagnostic in `climate_scores`), the error under the forecast outdoor temperatur
 (`heat_plan_weather`, a private record) and the model's heat-response to a permission `u`, which has no
 counterpart under the comfort schedule.
 
+## Three-node vacation model (ADR-0011)
+
+A separate model plans while a vacation is active
+([ADR-0011](../adr/0011-three-node-thermal-model-for-vacation-planning.md), `climate/walls.py`, prior
+`b6c4c9af2de4`): air, a small fast slab and a slow internal mass (`c_e` 35.9 kWh/K, coupled to the air only:
+`ua_e` fitted near 0), measured internal electricity instead of `q0` (gross load minus the heat-pump branch,
+`g_el` held at 1), the occupied gains (`q_occ` and the diurnal harmonics) switched off inside a vacation window, and
+the datasheet capacity of the unit times a low-biased scale (0.80) as the heat cap. Fitted jointly on six absences'
+coasting, the first vacation's two warm-ups and the live days (`hack/vacation_thermal_fit.py`); leave-one-absence-out
+coasting RMSE 0.35 K at 24 h and 0.52 K at 120 h against 0.64 and 0.62 K for the two-state model; the 2026-12-01
+warm-up within 0.4 K at 12 and 24 h where the two-state model is 1.3 and 0.6 K low; live 12 h RMSE 0.324 against
+0.317 K. Its Kalman observer runs continuously in the service. It changes neither this page's model, nor the
+gate, nor the B2 scoring.
+
 ## Status
 
 **parked, and stale for any future fit** (2026-11-18: the optimizer now writes the water target (20 to 35 degC) and the heat mode, so the apparent UA and the permission lever change, [regime log](regime-log.md); parked 2026-10-30, unchanged by B0 on 2026-10-31). Nothing acts on it; the battery side does not depend on it.

@@ -4,7 +4,7 @@
   under [After the first vacation](#after-the-first-vacation) are agreed directions, not built, except the observer
   fast restart, built by the [amendment of 2026-12-03](#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss)
   together with a telemetry freshness check and the hold on telemetry loss, and the empty-house load profile of the
-  battery planner, built by the [amendment of 2026-12-03](#amendment-2026-12-03-vacation-load-profile). Nothing here changes the write
+  battery planner, built by the [amendment of 2026-12-03](#amendment-2026-12-03-vacation-load-profile). and the empty-house model, built as [ADR-0011](0011-three-node-thermal-model-for-vacation-planning.md) (three-node model, on for vacations). Nothing here changes the write
   allowlist of [ADR-0009](0009-live-climate-control.md).
 - **Date:** 2026-11-23
 - **Decision owners:** Homelab maintainers (the owner took the decisions below on 2026-11-23)
@@ -254,7 +254,9 @@ Agreed directions, not built:
 - **Observer fast restart** (built, [amendment 2026-12-03](#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss)):
   after hours with heating off the slab sits near the air temperature, so the observer can start from the measured
   rooms instead of waiting 24 h.
-- **Empty-house model:** the past absences and this trip show the error is structural, not an occupancy gain
+- **Empty-house model** (built: [ADR-0011](0011-three-node-thermal-model-for-vacation-planning.md), a three-node
+  model with measured internal gains and the datasheet heat cap that plans while a vacation is active; the text
+  below is the direction as agreed): the past absences and this trip show the error is structural, not an occupancy gain
   ([data](#data-from-the-first-vacation)). Plan: a third, slow envelope state between the air and outdoor (the
   free coasting refit's slow node), fitted jointly on the coasting windows and the warm-ups so it also fixes the
   slow modelled warm-up, validated on held-out absences (six so far) and on the live days, behind a config switch;

@@ -1226,7 +1226,11 @@ _VACATION_KEYS = (
     "lookahead_hours",
     "max_days",
     "return_penalty_factor",
+    "model",
+    "walls_prior",
 )
+#: The models ``climate_shadow.vacation.model`` may select (ADR-0011).
+VACATION_MODELS = ("air_slab_walls", "air_slab")
 _SPIKE_GUARD_KEYS = (
     "enabled",
     "max_rise_k",
@@ -1340,6 +1344,14 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
         entity=dhw_entity,
         debounce_minutes=debounce,
     )
+    model = raw.get("model", d.model)
+    if model not in VACATION_MODELS:
+        raise ValueError(f"service config: {name}.model must be one of {list(VACATION_MODELS)}")
+    walls_prior = raw.get("walls_prior", d.walls_prior)
+    if walls_prior is not None and (
+        not isinstance(walls_prior, str) or not re.fullmatch(r"[0-9a-f]{6,}", walls_prior)
+    ):
+        raise ValueError(f"service config: {name}.walls_prior must be a prior id (hex) or null")
     return VacationSettings(
         enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
         start_entity=entities["start_entity"],
@@ -1350,6 +1362,8 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
         max_days=max_days,
         return_penalty_factor=factor,
         dhw_switch=dhw_switch,
+        model=str(model),
+        walls_prior=walls_prior,
     )
 
 
