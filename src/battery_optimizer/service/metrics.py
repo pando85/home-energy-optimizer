@@ -829,6 +829,17 @@ def _vacation_load_families(v: dict[str, Any]) -> Iterable[Metric]:
     )
     slots.add_metric([], float(plan.get("slots") or 0))
     yield slots
+    hist = v.get("history") or {}
+    excluded = GaugeMetricFamily(
+        f"{PREFIX}_vacation_load_history_excluded_days",
+        "Vacation days the latest plan's normal forecast left out of its trailing history (0: none "
+        "or not applied, see the plan's forecast_meta.vacation_history)",
+        labels=[],
+    )
+    excluded.add_metric(
+        [], float(len(hist.get("excluded_days") or ())) if hist.get("applied") else 0.0
+    )
+    yield excluded
     held = v.get("profile")
     daily = GaugeMetricFamily(
         f"{PREFIX}_vacation_load_profile_daily_kwh",

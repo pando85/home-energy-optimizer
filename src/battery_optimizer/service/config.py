@@ -289,6 +289,14 @@ class VacationLoadSettings:
     max_age_days: int = 180
     #: Fallback: this quantile by hour of day of the trailing history.
     fallback_quantile: float = 0.10
+    #: The normal forecast's trailing history leaves the recorded vacation days (Leave day to
+    #: Return day inclusive) and ``history_settle_days`` after the Return out: they still feed the
+    #: empty-house profile, but must not drag the occupied house's forecast down for weeks.
+    exclude_history: bool = True
+    history_settle_days: int = 0
+    #: Fewer usable days than this left in the history after the exclusion: the unfiltered history
+    #: is used and the plan record says so.
+    history_min_days: int = 14
 
 
 @dataclass(frozen=True)
@@ -2131,6 +2139,9 @@ _VACATION_LOAD_KEYS = (
     "min_days",
     "max_age_days",
     "fallback_quantile",
+    "exclude_history",
+    "history_settle_days",
+    "history_min_days",
 )
 
 
@@ -2146,6 +2157,14 @@ def _parse_vacation_load(raw: Mapping[str, Any]) -> VacationLoadSettings:
     )
     if fallback_quantile >= 1.0:
         raise ValueError(f"service config: {name}.fallback_quantile must be below 1")
+    settle = _int(
+        raw.get("history_settle_days", d.history_settle_days), f"{name}.history_settle_days", 0
+    )
+    if settle > 7:
+        raise ValueError(f"service config: {name}.history_settle_days must be at most 7")
+    min_days = _int(raw.get("history_min_days", d.history_min_days), f"{name}.history_min_days")
+    if min_days > 28:
+        raise ValueError(f"service config: {name}.history_min_days must be at most 28")
     return VacationLoadSettings(
         enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
         warmup_hours=_positive(
@@ -2159,6 +2178,11 @@ def _parse_vacation_load(raw: Mapping[str, Any]) -> VacationLoadSettings:
         min_days=_positive(raw.get("min_days", d.min_days), f"{name}.min_days"),
         max_age_days=_int(raw.get("max_age_days", d.max_age_days), f"{name}.max_age_days"),
         fallback_quantile=fallback_quantile,
+        exclude_history=_bool(
+            raw.get("exclude_history", d.exclude_history), f"{name}.exclude_history"
+        ),
+        history_settle_days=settle,
+        history_min_days=min_days,
     )
 
 

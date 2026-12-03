@@ -481,8 +481,9 @@ load.
 of its eight days: meter cost -2.1 %. Not a release gate: the profile is used at the next vacation and judged on
 its own plan records.
 
-**Open.** The 28-day window still holds the empty days after the Return; the warm-up's heat is under-forecast
-(no exported plan electricity); a changed always-on load makes an old recorded profile wrong (`max_age_days`).
+**Open.** The warm-up's heat is under-forecast (no exported plan electricity); a changed always-on load makes an
+old recorded profile wrong (`max_age_days`). The empty days after the Return that the 28-day window held are now
+left out of the normal forecast's history ([amendment below](#amendment-2026-12-03-forecast-history-leaves-the-vacation-days)).
 
 ## Amendment 2026-12-03 (hot-water switch)
 
@@ -635,3 +636,22 @@ valid days) `ua` 0.129 and `q0` 0.894. Refits on clean windows in the same data 
 0.092, `q0` 0.24 to 0.48), so the refit is noisy at this window length; the first refit after the deploy is
 expected to shift the parameters visibly, and the settling day could not be checked (the data ends on the first
 day after the Return). Both are read at the next vacation follow-up (every refit is a `climate_models` record).
+
+## Amendment 2026-12-03 (forecast history leaves the vacation days)
+
+**Problem.** The battery planner's normal forecast is the trailing 28-day same-slot mean. After the Return it still
+held the empty-house days, so an occupied day was forecast about 2 kWh low for up to four weeks (the open item of
+the vacation load profile).
+
+**Decision.** The history that forecast reads leaves the recorded vacation days out: the local days from the Leave
+day to the Return day inclusive of every window in `climate_vacations` (the helper of the gate and the climate
+refit), `planning.vacation_load.history_settle_days` more after the Return (default 0). The days still feed the
+empty-house profile. Guard: with fewer than `history_min_days` (14) days left that are at least half usable, the
+unfiltered history is used; the plan record (`forecast_meta.vacation_history`), `/status` and a gauge say which.
+Switch `planning.vacation_load.exclude_history` (default on). Read-only and planning-only: no write, the allowlist
+is unchanged; the battery side still reads the owner's window and its own history, never the climate plan.
+
+**Check** (offline, `hack/vacation_load_profile.py --after-days`): on the 14 days after the Return of three past
+absences the under-forecast fell from 5.3, 5.1 and 2.8 kWh a day to 3.7, 2.9 and 0.2; on the first vacation's one
+day with data (0.67 day) from 7.3 to 6.2 kWh over its slots. One or two extra settling days did not help,
+so the default is 0 ([battery-load-forecast](../components/battery-load-forecast.md#history-leaves-the-vacation-days-2026-12-03)).

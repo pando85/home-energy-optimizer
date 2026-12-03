@@ -390,6 +390,7 @@ ID, price, timestamp or household reading is a label.
 | `history_usable_slots`, `history_age_seconds`, `terminal_value_eur_per_kwh` | gauge | — |
 | `vacation_load_profile` | gauge 0/1: which load profile the latest plan's forecast used inside a vacation window (`none`: the normal forecast); [battery-load-forecast](components/battery-load-forecast.md#vacation-load-profile-2026-12-03). Only with the climate shadow and its vacation mode on | `source` (`recorded`, `fallback_quantile`, `none`) |
 | `vacation_load_slots` | gauge: slots of the latest plan's forecast replaced by the empty-house profile | — |
+| `vacation_load_history_excluded_days` | gauge: vacation days the latest plan's normal forecast left out of its trailing history (0: none, or not applied for want of days) | — |
 | `vacation_load_profile_daily_kwh` | gauge: daily energy of the profile in hand (absent without one) | `source` |
 | `planner_storage_value_eur_per_kwh` | gauge: the latest plan's [marginal value of stored energy](#storage-value-of-the-plan) at the end of its first slot, EUR per AC kWh discharged (absent when the extra solve found none) | — |
 | `shadow_slots_total` | counter | `decision` (`intent`, `late_intent`, `no_plan`, `plan_expired`, `not_ready`, `not_observed`) |

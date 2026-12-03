@@ -16,6 +16,11 @@ day forecast against 12 measured).  Inside the absence the planner reads an **em
   hot-water runs of an empty week.  With fewer than ``min_days`` of such slots (the first absence
   ever, or the data is gone) the **fallback** is the ``fallback_quantile`` (10 %) by hour of day of
   the trailing history, the always-on floor of the occupied house.
+* **History hygiene.** The normal forecast's trailing history leaves the recorded vacation days
+  (:func:`exclude_vacation_days`): after the Return the 28-day mean otherwise still holds the empty
+  house (the first vacation: about 2 kWh a day under-forecast for weeks).  The days still feed the
+  profile above.  With fewer than ``history_min_days`` usable days left the unfiltered history is
+  used and the plan record says why.
 * **Pure.** No I/O here: the runtime fetches the absence slots and passes arrays.
 """
 
@@ -23,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -44,6 +49,7 @@ __all__ = [
     "apply_profile",
     "away_end",
     "build_profile",
+    "exclude_vacation_days",
     "fallback_profile",
     "make_profile",
 ]
@@ -226,6 +232,40 @@ def make_profile(
         if profile is not None and absence is not None and not note:
             notes.append("recorded absences gave too little data")
     return None if profile is None else replace(profile, notes=tuple(notes))
+
+
+def exclude_vacation_days(
+    history: LoadHistory,
+    days: frozenset[date],
+    settings: VacationLoadSettings,
+    *,
+    tz: ZoneInfo,
+    interval_seconds: int = 900,
+) -> tuple[LoadHistory, dict[str, Any] | None]:
+    """*history* with the slots of the local *days* marked unusable, and a record of what was done.
+
+    The trailing-mean forecaster then averages the other days only.  ``None`` as the record: no
+    recorded vacation day lies in the history (nothing to say, *history* itself comes back).  Fewer
+    than ``history_min_days`` days with at least half their slots usable left: *history* itself,
+    ``applied: false``, ``reason: too_few_days``."""
+    labels = [s.astimezone(tz).date() for s in history.starts]
+    hit = sorted({d for d in labels if d in days})
+    if not hit:
+        return history, None
+    out = history.usable & np.array([d not in days for d in labels], dtype=bool)
+    per_day: dict[date, int] = {}
+    for d, ok in zip(labels, out, strict=True):
+        per_day[d] = per_day.get(d, 0) + int(ok)
+    need = 0.5 * 86400 / interval_seconds
+    left = sum(1 for n in per_day.values() if n >= need)
+    info: dict[str, Any] = {
+        "excluded_days": [d.isoformat() for d in hit],
+        "days_left": left,
+        "min_days": settings.history_min_days,
+    }
+    if left < settings.history_min_days:
+        return history, {**info, "applied": False, "reason": "too_few_days"}
+    return replace(history, usable=out), {**info, "applied": True}
 
 
 def apply_profile(

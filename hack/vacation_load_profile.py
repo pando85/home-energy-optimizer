@@ -10,6 +10,11 @@ from the elapsed away days of the same window once there are ``min_days`` of the
 quantile of the trailing history).  Per day and over the away phase it prints the daily energy of
 actual, before and after, and the per-slot MAE and bias.
 
+``--after-days N`` instead replays the **days after the Return** (the Return day plus 1 to N, as far
+as data exists): the normal forecast with the full trailing history (**before**) and with the
+recorded vacation days left out of it (**after**, ``vacation_load.exclude_vacation_days``, with
+``--settle`` extra days after the Return left out too), against the measured load.
+
 ``--replay`` also runs the battery planner's day-ahead policy (one MILP per local day, the
 benchmark's ``policy_day_ahead``, SOC rolled forward) over the whole window with each forecast
 against the measured load and the realised PVPC price, and prints the grid energy and the meter
@@ -117,6 +122,68 @@ def _prices(
     return out
 
 
+def _after_return(starts, load, window, config, tz, interval, days, settle, settings) -> None:
+    """Forecast of the days after the Return with and without the vacation days in the history."""
+    from battery_optimizer.climate.shadow_gates import vacation_days
+    from battery_optimizer.service.vacation_load import exclude_vacation_days
+
+    index = {s: i for i, s in enumerate(starts)}
+    skip = vacation_days([(window.start, window.end + timedelta(days=settle))], tz)
+    ret = window.end.astimezone(tz).date()
+    scale = 3600 // interval * 1000
+    print(f"after the Return ({ret}), vacation days left out + {settle} settle day(s)")
+    print(
+        f"{'day':<11}{'slots':>6}{'actual':>8}{'before':>8}{'after':>8}"
+        f"   MAE W/slot before/after   bias W/slot before/after   (kWh over the slots with data)"
+    )
+    agg: dict[str, list[np.ndarray]] = {"actual": [], "before": [], "after": []}
+    for k in range(0, days + 1):
+        day = ret + timedelta(days=k)
+        cutoff, day_end = local_day_bounds_utc(day, tz)
+        slots = slot_range(cutoff, day_end, interval)
+        actual = np.array([load[index[s]] if s in index else np.nan for s in slots])
+        ok = ~np.isnan(actual)
+        if ok.sum() < 8:
+            break
+        history = _history(starts, load, day, tz, interval)
+        kept, info = exclude_vacation_days(
+            history, skip, settings, tz=tz, interval_seconds=interval
+        )
+        before = np.array(
+            forecast_load(
+                history, slots, tz=tz, window_days=HISTORY_DAYS, interval_seconds=interval
+            ).load_kwh
+        )
+        after = np.array(
+            forecast_load(
+                kept, slots, tz=tz, window_days=HISTORY_DAYS, interval_seconds=interval
+            ).load_kwh
+        )
+        label = "return" if k == 0 else f"+{k}"
+        note = "" if info is None or info["applied"] else f"  [{info['reason']}]"
+        print(
+            f"{day.isoformat():<11}{int(ok.sum()):>6}{actual[ok].sum():8.2f}{before[ok].sum():8.2f}"
+            f"{after[ok].sum():8.2f}   {np.mean(np.abs(before - actual)[ok]) * scale:9.0f} /"
+            f"{np.mean(np.abs(after - actual)[ok]) * scale:5.0f}   "
+            f"{np.mean((before - actual)[ok]) * scale:10.0f} /"
+            f"{np.mean((after - actual)[ok]) * scale:5.0f}    {label}{note}"
+        )
+        if k >= 1:
+            for name, vec in (("actual", actual), ("before", before), ("after", after)):
+                agg[name].append(vec[ok])
+    if not agg["actual"]:
+        return
+    act, bef, aft = (np.concatenate(agg[n]) for n in ("actual", "before", "after"))
+    n_days = len(act) * interval / 86400.0
+    print(
+        f"\ndays after the Return ({n_days:.2f} days): actual {act.sum() / n_days:.2f}, before "
+        f"{bef.sum() / n_days:.2f}, after {aft.sum() / n_days:.2f} kWh/day; MAE before "
+        f"{np.mean(np.abs(bef - act)) * scale:.0f} W, after "
+        f"{np.mean(np.abs(aft - act)) * scale:.0f} W; bias before "
+        f"{np.mean(bef - act) * scale:.0f} W, after {np.mean(aft - act) * scale:.0f} W per slot"
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--prometheus-url", required=True)
@@ -124,6 +191,8 @@ def main() -> int:
     ap.add_argument("--service-config", default=str(_PROJECT / "config" / "service.yaml"))
     ap.add_argument("--tariff", default=str(_PROJECT / "config" / "tariff.yaml"))
     ap.add_argument("--replay", action="store_true", help="also replay the day-ahead battery plan")
+    ap.add_argument("--after-days", type=int, default=0, help="replay the N days after the Return")
+    ap.add_argument("--settle", type=int, default=0, help="--after-days: extra days left out")
     args = ap.parse_args()
 
     config = load_service_config(Path(args.service_config))
@@ -147,10 +216,16 @@ def main() -> int:
     first_day = start.astimezone(tz).date()
     last_day = end.astimezone(tz).date()
     fetch_from, _ = local_day_bounds_utc(first_day - timedelta(days=HISTORY_DAYS + 1), tz)
-    _, fetch_to = local_day_bounds_utc(last_day, tz)
+    _, fetch_to = local_day_bounds_utc(last_day + timedelta(days=max(args.after_days, 0)), tz)
+    fetch_to = min(fetch_to, datetime.now(UTC).replace(minute=0, second=0, microsecond=0))
     starts, load, _usable = fetcher.fetch_intervals([(fetch_from, fetch_to)])
     starts = list(starts)
     index = {s: i for i, s in enumerate(starts)}
+    if args.after_days:
+        _after_return(
+            starts, load, window, config, tz, interval, args.after_days, args.settle, settings
+        )
+        return 0
     away_until = ready - timedelta(hours=settings.warmup_hours)
     print(
         f"window {window.start.isoformat()} .. {window.end.isoformat()}  "

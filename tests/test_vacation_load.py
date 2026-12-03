@@ -4,6 +4,7 @@ config, the planner's forecast inside the window, the profile refresh and the me
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -38,6 +39,7 @@ from battery_optimizer.service.vacation_load import (
     apply_profile,
     away_end,
     build_profile,
+    exclude_vacation_days,
     fallback_profile,
     make_profile,
 )
@@ -281,6 +283,7 @@ def test_the_committed_config_enables_the_profile_with_the_documented_defaults(t
     assert config.planning.vacation_load.enabled is True
     off = service_config(tmp_path, **{"planning.vacation_load.enabled": False})
     assert off.planning.vacation_load.enabled is False
+    assert (S.exclude_history, S.history_settle_days, S.history_min_days) == (True, 0, 14)
     custom = service_config(
         tmp_path,
         **{
@@ -301,6 +304,11 @@ def test_the_committed_config_enables_the_profile_with_the_documented_defaults(t
         ("fallback_quantile", 0),
         ("warmup_hours", -1),
         ("enabled", "yes"),
+        ("exclude_history", "yes"),
+        ("history_settle_days", -1),
+        ("history_settle_days", 8),
+        ("history_min_days", 0),
+        ("history_min_days", 29),
     ],
 )
 def test_a_bad_vacation_load_setting_is_refused(tmp_path, key, value):
@@ -316,6 +324,79 @@ def test_an_unknown_vacation_load_key_is_refused(tmp_path):
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match="unknown key"):
         load_service_config(path)
+
+
+# ---------------------------------------------------------------------------
+# The normal forecast's history leaves the vacation days
+# ---------------------------------------------------------------------------
+
+
+def _history_with_vacation(value: float = 0.1) -> LoadHistory:
+    """28 days at 0.3 kWh a slot, the days 2026-11-25 to 2026-12-02 (local) at *value*."""
+    base = flat_history(TODAY, load_kwh=0.3)
+    labels = [s.astimezone(TZ).date() for s in base.starts]
+    load = np.where(
+        [datetime(2026, 11, 25).date() <= d <= datetime(2026, 12, 2).date() for d in labels],
+        value,
+        base.load_kwh,
+    )
+    return LoadHistory(
+        starts=base.starts,
+        load_kwh=load,
+        usable=base.usable,
+        cutoff=base.cutoff,
+        cutoff_day=base.cutoff_day,
+        window_days=base.window_days,
+        basis=base.basis,
+        fetched_at=base.fetched_at,
+    )
+
+
+VACATION_DAYS = frozenset(datetime(2026, 11, 25).date() + timedelta(days=i) for i in range(8))
+PAST = (utc(2026, 11, 24, 23), utc(2026, 12, 2, 21), utc(2026, 12, 2, 19))
+
+
+def test_the_vacation_days_leave_the_history_and_the_record_says_which():
+    history = _history_with_vacation()
+    out, info = exclude_vacation_days(history, VACATION_DAYS, S, tz=TZ)
+    assert info["applied"] is True and info["days_left"] == 20
+    assert info["excluded_days"][0] == "2026-11-25" and len(info["excluded_days"]) == 8
+    assert out.usable.sum() == history.usable.sum() - 8 * 96
+    # the history itself is not touched: the empty-house days still feed the profile
+    assert history.usable.all() and out.load_kwh is history.load_kwh
+
+
+def test_no_vacation_day_in_the_history_changes_nothing():
+    history = _history_with_vacation()
+    same, info = exclude_vacation_days(history, frozenset(), S, tz=TZ)
+    assert same is history and info is None
+    far = frozenset({datetime(2026, 9, 1).date()})
+    same, info = exclude_vacation_days(history, far, S, tz=TZ)
+    assert same is history and info is None
+
+
+def test_too_few_days_left_keep_the_unfiltered_history_and_say_so():
+    history = _history_with_vacation()
+    long = frozenset(datetime(2026, 11, 10).date() + timedelta(days=i) for i in range(23))
+    out, info = exclude_vacation_days(history, long, S, tz=TZ)
+    assert out is history
+    assert info["applied"] is False and info["reason"] == "too_few_days"
+    assert info["days_left"] == 5 and info["min_days"] == 14
+    # a lower minimum accepts the thinner history
+    out, info = exclude_vacation_days(history, long, replace(S, history_min_days=5), tz=TZ)
+    assert info["applied"] is True and out is not history
+
+
+def test_a_day_with_too_little_data_does_not_count_as_a_day_left():
+    history = _history_with_vacation()
+    usable = history.usable.copy()
+    labels = [s.astimezone(TZ).date() for s in history.starts]
+    for i, d in enumerate(labels):
+        if d.month == 11 and d.day < 15:  # 10 days almost without data
+            usable[i] = i % 4 == 0
+    thin = replace(history, usable=usable)
+    _, info = exclude_vacation_days(thin, VACATION_DAYS, S, tz=TZ)
+    assert info["days_left"] == 10 and info["applied"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -388,6 +469,97 @@ def stub_climate(service, recorded=()):
 
 def slots_from(service, first, n):
     return [first + timedelta(minutes=15 * i) for i in range(n)]
+
+
+def test_after_the_return_the_forecast_ignores_the_empty_house_days(tmp_path):
+    service = make_service(tmp_path)
+    try:
+        service.history = _history_with_vacation()
+        stub_climate(service, [PAST])
+        starts = slots_from(service, utc(2026, 12, 3, 12, 15), 48)
+        out = service.load_forecast(starts, NOW)
+        assert out.load_kwh == pytest.approx((0.3,) * 48)
+        info = out.meta["vacation_history"]
+        assert info["applied"] is True and info["days_left"] == 20
+        assert len(info["excluded_days"]) == 8
+        assert "vacation_load" not in out.meta  # no window now: only the history was cleaned
+        view = service.vacation_load_view()
+        assert view["history"] is None  # no plan yet
+        # the same filtered history is reused until the windows or the history change
+        assert service.forecast_history()[0] is service.forecast_history()[0]
+        # the empty-house profile is built from the recorded absence, not from this history
+        assert service.history.load_kwh.min() == pytest.approx(0.1)
+    finally:
+        shutdown(service)
+
+
+def test_the_switches_keep_the_unfiltered_history(tmp_path):
+    for override in (
+        {"planning.vacation_load.exclude_history": False},
+        {"planning.vacation_load.enabled": False},
+    ):
+        service = make_service(tmp_path, **override)
+        try:
+            service.history = _history_with_vacation()
+            stub_climate(service, [PAST])
+            out = service.load_forecast(slots_from(service, utc(2026, 12, 3, 12, 15), 8), NOW)
+            expected = (20 * 0.3 + 8 * 0.1) / 28
+            assert out.load_kwh == pytest.approx((expected,) * 8)
+            assert "vacation_history" not in out.meta
+        finally:
+            shutdown(service)
+
+
+def test_a_long_vacation_leaves_too_few_days_and_the_record_says_why(tmp_path):
+    service = make_service(tmp_path)
+    try:
+        service.history = _history_with_vacation()
+        long = (utc(2026, 11, 9, 23), utc(2026, 12, 2, 21), utc(2026, 12, 2, 19))
+        stub_climate(service, [long])
+        out = service.load_forecast(slots_from(service, utc(2026, 12, 3, 12, 15), 8), NOW)
+        info = out.meta["vacation_history"]
+        assert info["applied"] is False and info["reason"] == "too_few_days"
+        expected = (20 * 0.3 + 8 * 0.1) / 28  # the unfiltered history
+        assert out.load_kwh == pytest.approx((expected,) * 8)
+    finally:
+        shutdown(service)
+
+
+def test_the_settle_days_extend_the_exclusion_past_the_return(tmp_path):
+    service = make_service(tmp_path, **{"planning.vacation_load.history_settle_days": 1})
+    try:
+        service.history = _history_with_vacation()
+        # the Return was on 2026-12-01 (local), so 2026-12-02 is the settling day
+        early = (utc(2026, 11, 24, 23), utc(2026, 12, 1, 21), utc(2026, 12, 1, 19))
+        stub_climate(service, [early])
+        out = service.load_forecast(slots_from(service, utc(2026, 12, 3, 12, 15), 4), NOW)
+        assert out.meta["vacation_history"]["excluded_days"][-1] == "2026-12-02"
+        assert out.load_kwh == pytest.approx((0.3,) * 4)
+    finally:
+        shutdown(service)
+
+
+def test_a_planned_forecast_reports_the_history_in_status_and_metrics(tmp_path):
+    service = make_service(tmp_path)
+    try:
+        service.history = _history_with_vacation()
+        stub_climate(service, [PAST])
+        out = service.load_forecast(slots_from(service, utc(2026, 12, 3, 12, 15), 4), NOW)
+        view = {
+            "enabled": True,
+            "plan": None,
+            "history": out.meta["vacation_history"],
+            "profile": None,
+        }
+        families = {f.name: f for f in _vacation_load_families(view)}
+        (sample,) = families["battery_optimizer_vacation_load_history_excluded_days"].samples
+        assert sample.value == 8.0
+        view["history"] = {**view["history"], "applied": False, "reason": "too_few_days"}
+        families = {f.name: f for f in _vacation_load_families(view)}
+        (sample,) = families["battery_optimizer_vacation_load_history_excluded_days"].samples
+        assert sample.value == 0.0
+    finally:
+        shutdown(service)
 
 
 def test_no_window_is_the_normal_forecast_byte_for_byte(tmp_path):
@@ -542,7 +714,7 @@ def test_the_status_and_metrics_report_the_profile_of_the_latest_plan(tmp_path):
     service = make_service(tmp_path)
     try:
         view = service.vacation_load_view()
-        assert view == {"enabled": True, "plan": None, "profile": None}
+        assert view == {"enabled": True, "plan": None, "history": None, "profile": None}
         families = {f.name: f for f in _vacation_load_families(view)}
         none = {
             s.labels["source"]: s.value
