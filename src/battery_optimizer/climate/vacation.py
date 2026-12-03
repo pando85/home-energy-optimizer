@@ -6,9 +6,12 @@ Pure functions, no I/O.  The owner sets two Home Assistant helpers, **Leave** an
 
 * slots whose **end** lies in ``[start, ready_at)`` carry no comfort minimum, only the building
   guard ``guard_c`` (:func:`apply_minimum`);
-* slots whose end lies in ``[ready_at, end)`` carry the normal schedule's minimum **at** ``end``
-  (the return comfort, reached ``ready_margin`` early);
-* from ``end`` the normal schedule.
+* slots whose end lies in ``[ready_at, end]`` carry the **return comfort**, the normal schedule's
+  per-room minimum at the Return (:func:`return_minimum_at`), reached ``ready_margin`` early and
+  held up to the Return, and those slots weigh ``return_penalty_factor`` times the normal comfort
+  penalty (:func:`penalty_weights`): the shortfall stays a soft slack (the MILP is never
+  infeasible) but is essentially never optimal while the heat pump can deliver the comfort;
+* after ``end`` the normal schedule.
 
 A decision whose ``ready_at`` lies within ``lookahead_hours`` plans to ``end + RETURN_TAIL_HOURS``
 (:func:`horizon_hours`, capped at :data:`MAX_HORIZON_HOURS`), and a horizon that ends inside the
@@ -21,7 +24,7 @@ mode is heating an empty house, never a cold return.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -38,6 +41,9 @@ __all__ = [
     "VacationSettings",
     "VacationWindow",
     "apply_minimum",
+    "penalty_weights",
+    "return_minimum_at",
+    "return_shortfall",
     "hold_last",
     "horizon_hours",
     "parse_helper",
@@ -78,6 +84,9 @@ class VacationSettings:
     lookahead_hours: int = 48
     #: A longer window is invalid (a typo in a year, not a vacation).
     max_days: int = 60
+    #: The comfort penalty of the slots from ``ready_at`` to the Return is this many times the
+    #: normal one (soft, never infeasible): a shortfall at the return is essentially never optimal.
+    return_penalty_factor: float = 10.0
 
     def entities(self) -> tuple[str, ...]:
         return (self.start_entity, self.end_entity) if self.enabled else ()
@@ -202,17 +211,51 @@ def apply_minimum(
     guard_c: float,
 ) -> np.ndarray:
     """``(rooms, T)`` comfort minimum with the vacation applied (see the module).  *slot_ends* are
-    the slots' end instants (the minimum is compared with the end-of-slot state);
-    *return_minimum* is the normal schedule's ``(rooms,)`` minimum at ``end``.  A slot whose
-    normal minimum is unconstrained (``NaN``) stays so after ``ready_at``."""
+    the slots' end instants (the minimum is compared with the end-of-slot state), so the state at
+    the Return itself (the slot ending at ``end``) carries the return comfort;
+    *return_minimum* is :func:`return_minimum_at`'s ``(rooms,)`` vector."""
     out = np.array(minimum, dtype=float, copy=True)
     if window is None:
         return out
     for i, te in enumerate(slot_ends):
         if window.start <= te < window.ready_at:
             out[:, i] = guard_c
-        elif window.ready_at <= te < window.end:
+        elif window.ready_at <= te <= window.end:
             out[:, i] = return_minimum
+    return out
+
+
+def penalty_weights(
+    slot_ends: list[datetime], window: VacationWindow | None, factor: float
+) -> np.ndarray:
+    """``(T,)`` multiplier of the comfort penalty per slot: *factor* for the slots from
+    ``ready_at`` to the Return (the return comfort), 1 elsewhere."""
+    out = np.ones(len(slot_ends))
+    if window is None:
+        return out
+    for i, te in enumerate(slot_ends):
+        if window.ready_at <= te <= window.end:
+            out[i] = max(1.0, float(factor))
+    return out
+
+
+def return_minimum_at(minimum_at: Callable[[datetime], np.ndarray], end: datetime) -> np.ndarray:
+    """The return comfort: the per-room maximum of the normal schedule's minimum (*minimum_at*
+    takes the slot-end instant) at the Return and one slot before it.  A Return exactly at the
+    end of the day window (the state of the last in-window slot) is still back in the day
+    comfort, and one exactly at its start is too."""
+    return np.maximum(minimum_at(end), minimum_at(end - _STEP))
+
+
+def return_shortfall(
+    minimum: Mapping[str, float], measured: Mapping[str, float | None]
+) -> dict[str, float | None]:
+    """Per room ``max(0, return minimum - measured)`` (K); ``None`` where the room has no usable
+    reading or no known return minimum."""
+    out: dict[str, float | None] = {}
+    for room, temp in measured.items():
+        low = minimum.get(room)
+        out[room] = None if temp is None or low is None else max(0.0, float(low) - float(temp))
     return out
 
 
@@ -249,6 +292,7 @@ def view(
     *,
     guard_c: float,
     recovery: datetime | None = None,
+    return_minimum: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """The contract's vacation object (``inputs.vacation``, the summary's ``vacation``)."""
     w = read.window
@@ -262,6 +306,9 @@ def view(
         "recovery_start": _iso(recovery) if w and recovery is not None else None,
         "guard_c": float(guard_c),
         "invalid_reason": read.invalid_reason,
+        "return_minimum_c": {r: round(float(v), 2) for r, v in return_minimum.items()}
+        if w and return_minimum
+        else None,
     }
 
 

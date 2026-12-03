@@ -153,7 +153,14 @@
         "ready_at": {"oneOf": [{"$ref": "#/$defs/instant"}, {"type": "null"}], "description": "end - ready_margin_minutes: the return comfort applies from here; null without a valid window."},
         "recovery_start": {"oneOf": [{"$ref": "#/$defs/instant"}, {"type": "null"}], "description": "First planned heating slot inside [start, ready_at): the warm-up start (v1); null when none is planned in the horizon."},
         "guard_c": {"type": ["number", "null"], "description": "The building guard, the only minimum while away; null in a record written before ADR-0010."},
-        "invalid_reason": {"type": ["string", "null"], "description": "Why the helpers were rejected (unparseable, end_before_start, too_long, helpers_unavailable); null when valid, empty or over."}
+        "invalid_reason": {"type": ["string", "null"], "description": "Why the helpers were rejected (unparseable, end_before_start, too_long, helpers_unavailable); null when valid, empty or over."},
+        "return_minimum_c": {
+          "oneOf": [
+            {"type": "object", "additionalProperties": {"type": "number", "minimum": 5, "maximum": 30}},
+            {"type": "null"}
+          ],
+          "description": "Per room, the comfort the plan holds from ready_at up to the return (degC): the normal schedule's minimum at the return (the day minimum when the return is in or at the edge of the day window, else the floor). null without a valid window or in a record written before the 2026-12-03 amendment of ADR-0010. Optional: a consumer that does not know it ignores it."
+        }
       }
     }
   }

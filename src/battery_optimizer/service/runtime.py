@@ -206,6 +206,19 @@ def _fmt(value: float | None, digits: int = 0) -> str:
     return "-" if value is None else f"{value:.{digits}f}"
 
 
+def _room_reading(state: EntityState | None, now: datetime, max_age_s: float) -> float | None:
+    """A thermostat's usable ``current_temperature`` (degC), or ``None``: missing, unavailable,
+    older than the actuator's ``room_max_age_s`` backstop or implausible."""
+    if state is None or not state.available:
+        return None
+    if (now - state.observed_at).total_seconds() > max_age_s:
+        return None
+    raw = state.attributes.get("current_temperature")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        return None
+    return float(raw) if -10.0 <= raw <= 50.0 else None
+
+
 def _intent_text(intent: ShadowIntent | None) -> str:
     if intent is None:
         return "mode=- power_w=- plan_id=-"
@@ -866,9 +879,28 @@ class ShadowService:
         """The summary's ``vacation`` object: the helpers now, the warm-up start of the plan."""
         read = self.vacation_read(now)
         recovery = self.climate.vacation_recovery(read.window) if self.climate else None
+        minimum = self.climate.vacation_return_minimum(read.window) if self.climate else None
         return vacation.view(
-            read, now, guard_c=self.config.climate_shadow.vacation.guard_c, recovery=recovery
+            read,
+            now,
+            guard_c=self.config.climate_shadow.vacation.guard_c,
+            recovery=recovery,
+            return_minimum=minimum,
         )
+
+    def vacation_return_shortfall(self, view: Mapping[str, Any], now: datetime) -> dict[str, float]:
+        """Per comfort room, in phase ``ready`` only, how far the measured room is below the return
+        comfort (K, 0 when met); 0 in every other phase.  A room without a usable reading or
+        without a known return comfort has no entry in ``ready`` (the gauge has no sample)."""
+        rooms = self.config.climate_actuation.entities.rooms
+        if view.get("phase") != "ready":
+            return dict.fromkeys(rooms, 0.0)
+        max_age = self.config.climate_actuation.room_max_age_s
+        measured = {
+            room: _room_reading(self.store.get(e), now, max_age) for room, e in rooms.items()
+        }
+        short = vacation.return_shortfall(view.get("return_minimum_c") or {}, measured)
+        return {room: v for room, v in short.items() if v is not None}
 
     def climate_inputs(self, now: datetime) -> LiveInputs:
         """The HA states the climate job reads (on the loop: the store is the loop's)."""
@@ -1068,6 +1100,7 @@ class ShadowService:
             summary = plan_export.summarise(plan, now)
         vac = self.vacation_view(now) if s.vacation.enabled else None
         return {
+            "vacation_return_shortfall": self.vacation_return_shortfall(vac, now) if vac else None,
             "mode": mode,
             "state": state,
             "plan": plan,

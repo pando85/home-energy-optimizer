@@ -506,6 +506,20 @@ class ClimateShadowJob:
             return None
         return datetime.fromisoformat(v["recovery_start"])
 
+    def vacation_return_minimum(
+        self, window: vacation.VacationWindow | None
+    ) -> dict[str, float] | None:
+        """The per-room return comfort the latest plan of *window* holds, else ``None``."""
+        if window is None:
+            return None
+        v = ((self.plan or {}).get("inputs") or {}).get("vacation")
+        if not isinstance(v, Mapping) or (v.get("start"), v.get("end")) != window.key():
+            return None
+        minimum = v.get("return_minimum_c")
+        if not isinstance(minimum, Mapping):
+            return None
+        return {str(r): float(t) for r, t in minimum.items()}
+
     def _vacation_in_window(self, today: date, now: datetime) -> bool:
         """A vacation overlaps the refit's trailing window (``window_days`` local days before
         *today*) or is under way."""

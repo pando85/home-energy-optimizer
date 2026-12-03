@@ -71,7 +71,7 @@ the end-of-slot state):
 |---|---|
 | before `start` | the normal schedule |
 | `[start, ready_at)` | only the guard `guard_c` (12 degC) |
-| `[ready_at, end)` | the normal schedule's minimum **at `end`** (floor, and the day minimum if `end` is in the window) |
+| `[ready_at, end)` | the normal schedule's minimum **at `end`** (floor, and the day minimum if `end` is in the window); amended 2026-12-03: up to and including `end`, the day minimum also at either edge of the window, and a firmer penalty ([amendment](#amendment-2026-12-03-return-target)) |
 | from `end` | the normal schedule |
 
 The valve model keeps the normal schedule's setpoints (the thermostats are not touched), not the old away
@@ -136,7 +136,7 @@ window is not invalid), `climate_actuator_vacation_fallbacks_total{reason}`,
 ### 8. Configuration
 
 `climate_shadow.vacation`: `enabled` (true), `start_entity`, `end_entity`, `guard_c` (12.0), `ready_margin_minutes`
-(120), `lookahead_hours` (48), `max_days` (60) ([configuration](../configuration.md)).
+(120), `lookahead_hours` (48), `max_days` (60), and since 2026-12-03 `return_penalty_factor` (10) ([configuration](../configuration.md)).
 
 ## Safety
 
@@ -227,3 +227,54 @@ Agreed directions, not built:
 - **A permanently longer horizon** (48 to 72 h for every decision): covers the return without special cases, but
   plans further than the model is accurate (beyond about 12 h predictions are weak) every hour, for a feature used a
   few weeks a year.
+
+## Amendment 2026-12-03 (return target)
+
+**What the first vacation showed.** The first Return was 2026-12-02 22:00 local, which is exactly the end of the
+owner's day window (12:00 to 22:00 local; the window is half-open, a slot is in it when its **end** is before 22:00).
+The hall-kitchen day minimum (helper, 24.5 degC; the other rooms 21) is held only inside that window. Decision 2
+took "the normal schedule's minimum at `end`", and at 22:00 sharp that is the floor (21), so the plan was asked for
+21 degC in every room from `ready_at` to Return and never for 24.5 in the hall. The decision records show it: the
+`plan_day_kh` of the 11:00, 14:00 and 19:00 UTC decisions (0.54, 2.79 and 0.64 K h) equals, to the digit, the hall's
+shortfall against 24.5 in the next day's window slots (1, 13 and 33 slots) that the horizon had just reached, not a
+shortfall at the Return. The hall reached 22.9 degC at `ready_at` and about 23.5 at Return, above the 21 that was
+asked and 1.0 to 1.6 K below the 24.5 the owner expects on arrival. Nothing alerted: the late-warm-up alert measures
+the floor overrides only. A soft penalty that was cheap for a few slots was not the cause (it was 20 kWh-equivalent
+per K h, far above the heat it takes); the requirement itself was missing. The heat law of the thermal model
+(under-predicting the delivered heat 1.7 times, 6.8 kW observed against 4 kW capped) is a separate model change.
+
+**Decision.** Decision 1 of the owner stands: on return the house is back at the configured temperatures. From the
+slot ending at `ready_at` up to and including the slot ending at Return:
+
+1. **The return comfort is the day comfort at either edge of the window.** The per-room minimum is the maximum of
+   the normal schedule's minimum at Return and one slot before it (`vacation.return_minimum_at`). A Return inside the
+   day window, or exactly at its end (the case above) or its start, holds the day minimum; a later or earlier Return
+   holds the floor. The state at Return itself (the slot ending at `end`) carries it, not only the slots before.
+2. **A firm, soft target.** The comfort penalty of those slots is multiplied by `return_penalty_factor` (default
+   10, `climate_shadow.vacation`, 1 to 1000, applied through a per-slot weight on the comfort slack of the MILP,
+   `MpcProblem.penalty_weight`). The target stays a soft constraint (the slack has no upper bound), so the MILP is
+   never infeasible, however far the house is from it or however large the factor; a shortfall is essentially never
+   optimal while the heat pump can deliver the heat, and when it cannot (model limit, valves shut), the plan heats
+   as hard as it can and the shortfall is the model's, visible below. A hard constraint was rejected: it would turn
+   an unreachable day minimum (a helper can ask 26 degC from a house at 17) into `infeasible`, i.e. no plan and the
+   safe state, in exactly the window where a plan matters most.
+3. **The shortfall is visible.** `inputs.vacation.return_minimum_c` (per room, degC; additive to the contract,
+   null without a window) and the gauge `battery_optimizer_climate_vacation_return_shortfall_kelvin{room}`:
+   `max(0, return minimum - measured room temperature)` in phase `ready`, 0 in every other phase, no sample for a
+   room without a usable reading or without a known return comfort (a restart before the first plan). The
+   measured room is the thermostat's `current_temperature` read from the entity store, with the actuator's
+   plausibility and `room_max_age_s` rules (the rooms are `climate_actuation.entities.rooms`; they are only tracked
+   with `climate_actuation.mode` `dry_run` or `live`, as deployed). The homelab late-warm-up alert reads it.
+
+**Solve time** (synthetic house and prior of the tests, the committed solver settings: 7 water levels, three
+re-linearisations, 20 s limit; decision times from 08:00 to 20:00 local, a hall day minimum of 24.5 degC, factor 1
+and 10 side by side). At the default configuration's longest horizon, 56 h: one MILP solve at most 4.0 s (factor 10;
+3.5 s at factor 1) and the whole decision at most 5.8 s, every solve `optimal`; at 50 h at most 2.2 s and 3.4 s. The
+factor moves neither the solve count nor the times beyond the run-to-run noise. Raising `lookahead_hours` beyond 50
+reaches the 72 h horizon, where the same house shows one case of 14.9 s at factor 1 and one that hit the 20 s limit
+at factor 10 (a plan is still returned, status `time_limit`): the default stays at 48, and the live
+`solve_duration_seconds` histogram is still the check on real data. (The timings were taken on a shared
+workstation, so they are upper-bound-ish and noisy; the 72 h numbers are the least stable.)
+
+**Open.** The model's own error (the warm-up predicted 1 to 2 K too slow) is not addressed here: a firm target makes
+the plan heat as hard as the model thinks it can, and the model's heat law is being recalibrated separately.

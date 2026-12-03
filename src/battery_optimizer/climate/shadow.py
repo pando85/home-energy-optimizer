@@ -801,6 +801,15 @@ def decide(
         },
     }
     levels = mpc_replay.comfort_levels(model.rooms, cfg, comfort)
+    return_minimum = np.zeros(len(model.rooms))
+    if window is not None:
+        return_minimum = _return_minimum(model.rooms, cfg, levels, window, d.tz)
+        rec["inputs"]["vacation"] = vacation.view(
+            read,
+            t0_at,
+            guard_c=vs.guard_c,
+            return_minimum=dict(zip(model.rooms, return_minimum.tolist(), strict=True)),
+        )
     from_helpers = {k: sorted(v) for k, v in (comfort or {}).items() if v and k != "window"}
     if levels.window.from_helper:  # the window helpers that passed the window checks
         from_helpers["window"] = sorted(levels.window.from_helper)
@@ -834,16 +843,11 @@ def decide(
         slot_ends = [
             datetime.fromtimestamp((int(u) + STEP_US) / 1e6, tz=UTC) for u in d.starts_us[t0:hi]
         ]
-        back_at = window.end.astimezone(d.tz)
-        normal_at_end = mpc_replay.comfort_minimum(
-            model.rooms,
-            np.array([back_at.hour + back_at.minute / 60.0]),
-            np.array([back_at.date().weekday() >= 5]),
-            cfg,
-            levels,
-        )[:, 0]
         inp["minimum"] = vacation.apply_minimum(
-            inp["minimum"], slot_ends, window, normal_at_end, vs.guard_c
+            inp["minimum"], slot_ends, window, return_minimum, vs.guard_c
+        )
+        inp["penalty_weight"] = vacation.penalty_weights(
+            slot_ends, window, vs.return_penalty_factor
         )
     rec["inputs"].update(
         {
@@ -862,9 +866,37 @@ def decide(
     if ok and window is not None and "plan_on" in plan_rec:
         recovery = vacation.recovery_start(window, t0_at, list(plan_rec["plan_on"]))
         rec["inputs"]["vacation"] = vacation.view(
-            read, t0_at, guard_c=vs.guard_c, recovery=recovery
+            read,
+            t0_at,
+            guard_c=vs.guard_c,
+            recovery=recovery,
+            return_minimum=dict(zip(model.rooms, return_minimum.tolist(), strict=True)),
         )
     return rec
+
+
+def _return_minimum(
+    rooms: Sequence[str],
+    cfg: MpcConfig,
+    levels: mpc_replay.ComfortLevels,
+    window: vacation.VacationWindow,
+    tz: ZoneInfo,
+) -> np.ndarray:
+    """Per room, the comfort the house must have at the Return: the normal schedule's minimum
+    there (:func:`.vacation.return_minimum_at`), the day minimum when the Return is in or at the
+    edge of the day window, else the floor."""
+
+    def at(end: datetime) -> np.ndarray:
+        local = end.astimezone(tz)
+        return mpc_replay.comfort_minimum(
+            rooms,
+            np.array([local.hour + local.minute / 60.0]),
+            np.array([local.date().weekday() >= 5]),
+            cfg,
+            levels,
+        )[:, 0]
+
+    return vacation.return_minimum_at(at, window.end)
 
 
 def decision_hours(

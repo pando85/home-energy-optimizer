@@ -644,6 +644,7 @@ def run_decision(
         ctx.settings,
         prev_on=inp["prev_on"],
         prev_run_slots=inp["prev_run_slots"],
+        penalty_weight=inp.get("penalty_weight"),
     )
     c, off = model.room_outputs(ex.local_hour)
     rec: dict[str, Any] = {

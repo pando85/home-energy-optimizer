@@ -27,7 +27,8 @@ Formulation (``T`` slots, ``K`` water levels, ``n`` states, ``R`` rooms):
 * State: ``x[t + 1] = A x[t] + b_q sum_k Q[t, k] z[t, k] + drive[t]``, ``x[0]`` the observer's
   estimate at the decision.
 * Comfort (soft): ``c_r . x[t + 1] + offset[r, t] + s[t, r] >= min[r, t]``, ``s >= 0``, costing
-  ``penalty * s * 0.25`` (kWh-equivalent per Kh).  Slots without a minimum have no row.
+  ``penalty * w[t] * s * 0.25`` (kWh-equivalent per Kh; the weight ``w`` is 1 except for a
+  vacation's return comfort, ADR-0010).  Slots without a minimum have no row.
 * Space heating only: over the sequence of non-DHW slots (a DHW block is transparent), start
   ``u >= on[t] - on[prev]``, stop ``v >= on[prev] - on[t]`` (continuous in [0, 1], integral at the
   optimum); minimum on ``sum of the last U starts <= on[t]``, minimum off ``sum of the last D stops
@@ -139,6 +140,9 @@ class MpcProblem:
     min_off_slots: int = 2
     start_penalty_kwh: float = 0.0
     penalty_kwh_per_kh: float = 20.0
+    #: (T,) multiplier of the comfort penalty per slot (a vacation's return comfort weighs more:
+    #: ADR-0010); ``None`` = 1 everywhere.  Scales the cost of a soft slack, never a bound.
+    penalty_weight: np.ndarray | None = None
 
     @property
     def shape(self) -> tuple[int, int, int, int]:
@@ -176,6 +180,13 @@ def _forced(p: MpcProblem, space: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return force_on, force_off
 
 
+def _row_weights(p: MpcProblem, slots: np.ndarray) -> np.ndarray:
+    """The comfort penalty multiplier of the slots *slots* (one per comfort row)."""
+    if p.penalty_weight is None:
+        return np.ones(len(slots))
+    return np.asarray(p.penalty_weight, float)[np.asarray(slots, int)]
+
+
 def solve(p: MpcProblem, *, time_limit_s: float = 20.0, mip_rel_gap: float = 1e-3) -> MpcResult:
     """Solve one MILP (see the module docstring for the formulation)."""
     t_n, k_n, n, r_n = p.shape
@@ -207,7 +218,7 @@ def solve(p: MpcProblem, *, time_limit_s: float = 20.0, mip_rel_gap: float = 1e-
     cost = np.zeros(nvar)
     cost[iz:ix] = np.where(allowed, p.elec, 0.0).ravel()
     cost[iu:iv] = p.start_penalty_kwh
-    cost[is_:it] = p.penalty_kwh_per_kh * STEP_H
+    cost[is_:it] = p.penalty_kwh_per_kh * STEP_H * _row_weights(p, rows_r[:, 0])
     cost[it] = p.terminal_value
 
     lb = np.zeros(nvar)
@@ -375,6 +386,7 @@ def build_problem(
     *,
     prev_on: bool = False,
     prev_run_slots: int = 10**6,
+    penalty_weight: np.ndarray | None = None,
 ) -> tuple[MpcProblem, np.ndarray]:
     """The MILP of one decision with the heat table and the valve demand along *x_ref*; also
     returns the levels."""
@@ -412,6 +424,7 @@ def build_problem(
         min_off_slots=settings.min_off_slots,
         start_penalty_kwh=settings.start_penalty_kwh + _start_term(cop_model),
         penalty_kwh_per_kh=settings.penalty_kwh_per_kh,
+        penalty_weight=None if penalty_weight is None else np.asarray(penalty_weight, float),
     )
     return problem, water
 
@@ -464,11 +477,16 @@ def _evaluate(model, x0, ex, minimum, dhw, cop_model, p: MpcProblem, res, water,
     with np.errstate(invalid="ignore"):
         deficit = np.where(np.isfinite(minimum.T), np.maximum(minimum.T - temps, 0.0), 0.0)
     kh = float(deficit.sum() * STEP_H)
+    weighted_kh = (
+        kh
+        if p.penalty_weight is None
+        else float((deficit * np.asarray(p.penalty_weight, float)[:, None]).sum() * STEP_H)
+    )
     shortfall = max(0.0, float(p.capacities @ (p.x0 - xs[-1])))
     objective = (
         base_kwh
         + p.start_penalty_kwh * float(starts.sum())
-        + p.penalty_kwh_per_kh * kh
+        + p.penalty_kwh_per_kh * weighted_kh
         + p.terminal_value * shortfall
     )
     return {
@@ -493,6 +511,7 @@ def plan(
     *,
     prev_on: bool = False,
     prev_run_slots: int = 10**6,
+    penalty_weight: np.ndarray | None = None,
 ) -> Plan:
     """Solve along a reference, simulate with the nonlinear plant law, re-linearise along the
     simulated plan and solve again; keep the iterate with the best simulated objective.
@@ -519,6 +538,7 @@ def plan(
             x_ref,
             prev_on=prev_on,
             prev_run_slots=prev_run_slots,
+            penalty_weight=penalty_weight,
         )
         res = solve(problem, time_limit_s=settings.time_limit_s, mip_rel_gap=settings.mip_rel_gap)
         solves.append(res)

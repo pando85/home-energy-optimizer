@@ -460,6 +460,9 @@ climate_shadow:
     ready_margin_minutes: 120
     lookahead_hours: 48
     max_days: 60
+    # The comfort penalty of the slots from ready_at to Return is this many times the normal one
+    # (soft: never infeasible): a shortfall at the return is essentially never optimal.
+    return_penalty_factor: 10.0
 
 # Live climate control (ADR-0009): the optimizer is the only writer of space heating (the heat-pump
 # operating mode and the Z1 water target).  INDEPENDENT of the battery's `mode`.  mode: shadow

@@ -173,13 +173,56 @@ def test_the_minimum_is_the_guard_while_away_and_the_return_comfort_from_ready_a
     normal = np.full((3, 28), 21.0)
     out = vacation.apply_minimum(normal, ends, w, np.array([21.0, 23.5, 21.0]), 12.0)
     for i, te in enumerate(ends):
-        if te < start or te >= end:
+        if te < start or te > end:
             assert (out[:, i] == 21.0).all()
         elif te < w.ready_at:
             assert (out[:, i] == 12.0).all()
-        else:
+        else:  # up to and including the state at the Return itself
             assert out[:, i].tolist() == [21.0, 23.5, 21.0]
     assert (normal == 21.0).all()  # the input is not modified
+
+
+def test_the_return_comfort_weighs_more_only_from_ready_at_to_the_return():
+    start, end = NOW + timedelta(hours=1), NOW + timedelta(hours=5)
+    w = VacationWindow(start, end, end - timedelta(hours=2))
+    ends = [NOW + timedelta(minutes=15 * (i + 1)) for i in range(28)]
+    weights = vacation.penalty_weights(ends, w, 10.0)
+    for te, v in zip(ends, weights, strict=True):
+        assert v == (10.0 if w.ready_at <= te <= end else 1.0)
+    assert (vacation.penalty_weights(ends, None, 10.0) == 1.0).all()
+    assert (vacation.penalty_weights(ends, w, 0.2) == 1.0).all()  # never below the normal penalty
+
+
+def test_the_return_comfort_includes_a_return_at_either_edge_of_the_day_window():
+    day = {  # local hours 12 to 22 are the day window: slot ends 12:00 to 21:45 are in it
+        h: np.array([21.0, 24.5, 21.0]) if 12 <= h < 22 else np.array([21.0, 21.0, 21.0])
+        for h in range(24)
+    }
+
+    def back(hour, minute=0):
+        return vacation.return_minimum_at(
+            lambda t: day[t.astimezone(TZ).hour],
+            datetime(2026, 12, 2, hour, minute, tzinfo=TZ),
+        )
+
+    assert back(22).tolist() == [21.0, 24.5, 21.0]  # the edge: the day comfort still holds
+    assert back(12).tolist() == [21.0, 24.5, 21.0]
+    assert back(15).tolist() == [21.0, 24.5, 21.0]
+    assert back(23).tolist() == [21.0, 21.0, 21.0]
+    assert back(10).tolist() == [21.0, 21.0, 21.0]
+
+
+def test_the_return_shortfall_is_the_gap_to_the_return_comfort_per_room():
+    got = vacation.return_shortfall(
+        {"bedroom": 21.0, "hall_kitchen": 24.5, "office_t": 21.0},
+        {"bedroom": 23.5, "hall_kitchen": 22.9, "office_t": None, "other": 20.0},
+    )
+    assert got == {
+        "bedroom": 0.0,
+        "hall_kitchen": pytest.approx(1.6),
+        "office_t": None,
+        "other": None,
+    }
 
 
 def test_the_warm_up_start_is_the_first_heating_slot_of_the_absence():
@@ -201,6 +244,8 @@ def test_the_warm_up_start_is_the_first_heating_slot_of_the_absence():
 
 def test_the_vacation_config_defaults_and_entities():
     assert _parse_vacation({}) == VacationSettings()
+    assert VacationSettings().return_penalty_factor == 10.0
+    assert _parse_vacation({"return_penalty_factor": 25}).return_penalty_factor == 25.0
     s = ClimateShadowSettings()
     assert VS.start_entity in s.entities() and VS.end_entity in s.entities()
 
@@ -216,6 +261,9 @@ def test_the_vacation_config_defaults_and_entities():
         {"lookahead_hours": 12},
         {"ready_margin_minutes": 1000},
         {"max_days": 400},
+        {"return_penalty_factor": 0.5},
+        {"return_penalty_factor": 5000},
+        {"return_penalty_factor": "ten"},
         {"unknown": 1},
     ],
 )
@@ -233,7 +281,15 @@ MIDNIGHT = utc(2026, 11, 15, 23)
 T0 = MIDNIGHT + timedelta(hours=10)
 
 
-def _decide(read: VacationRead | None, hours: int = 24, t0: datetime = T0):
+def _decide(
+    read: VacationRead | None,
+    hours: int = 24,
+    t0: datetime = T0,
+    *,
+    settings=SETTINGS,
+    comfort=None,
+    vs: VacationSettings = VS,
+):
     sp = prior()
     start = t0 - timedelta(days=4)
     d = shadow.build_live_data(
@@ -249,7 +305,9 @@ def _decide(read: VacationRead | None, hours: int = 24, t0: datetime = T0):
         forecast=forecast_record(t0 - timedelta(minutes=50), hours=80),
         vacation=read,
     )
-    return shadow.decide(sp, mrec, d, MPC, t0, inputs, settings=SETTINGS, vacation_settings=VS)
+    return shadow.decide(
+        sp, mrec, d, MPC, t0, inputs, settings=settings, comfort=comfort, vacation_settings=vs
+    )
 
 
 def test_without_a_vacation_the_decision_is_unchanged():
@@ -296,6 +354,69 @@ def test_near_the_return_the_horizon_and_the_record_cover_it():
     view = {**exported, **plan_export.resolve_mode("live", "off", live_allowed=True).fields()}
     view["summary"] = plan_export.summarise(exported, T0 + timedelta(minutes=10))
     jsonschema.validate(view, SCHEMA)
+
+
+# the first vacation's return: Return at 22:00 local, the end of the day window, with the hall's
+# higher day minimum from the owner's helper, and the decision in the day window (the valves open)
+T12 = MIDNIGHT + timedelta(hours=12)
+RETURN = T12 + timedelta(hours=10)  # 22:00 local
+HALL = {"day_min": {"hall_kitchen": 22.3}}  # reachable in the synthetic house (max heat: 22.5)
+
+
+def _hall(rec) -> np.ndarray:
+    """The hall's plan temperature at the end of every slot."""
+    return np.array(rec["plan"]["plan_temps"])[1]
+
+
+def _slot_of(t0: datetime, at: datetime) -> int:
+    """Index of the slot that ends at *at*."""
+    return int((at - t0).total_seconds() // 900) - 1
+
+
+def test_a_return_at_the_end_of_the_day_window_still_needs_the_day_comfort():
+    read = window(T12 - timedelta(days=3), RETURN, T12)
+    rec = _decide(read, comfort=HALL, t0=T12)
+    v = rec["inputs"]["vacation"]
+    assert v["return_minimum_c"] == {"bedroom": 21.0, "hall_kitchen": 22.3, "office_t": 21.0}
+    # a Return later in the evening is only the floor
+    late = window(T12 - timedelta(days=3), RETURN + timedelta(hours=1), T12)
+    floor_only = _decide(late, comfort=HALL, t0=T12)
+    low = floor_only["inputs"]["vacation"]["return_minimum_c"]
+    assert low == {"bedroom": 21.0, "hall_kitchen": 21.0, "office_t": 21.0}
+    # the plan holds the hall at the return comfort from ready_at to the Return (a heat pump that
+    # can deliver it: 0.1 K tolerance on a 22.3 degC target), the floor-only plan does not
+    hall = _hall(rec)
+    held = hall[_slot_of(T12, read.window.ready_at) : _slot_of(T12, RETURN) + 1]
+    assert held[-1] >= 22.3 - 0.1
+    assert _hall(floor_only)[_slot_of(T12, RETURN)] < 21.6
+
+
+def test_the_return_penalty_factor_makes_a_cheap_shortfall_not_optimal():
+    """With a comfort penalty so low that missing the return is cheaper than the heat, the factor
+    on the slots from ready_at to the Return is what gets the room there."""
+    read = window(T12 - timedelta(days=3), RETURN, T12)
+    cheap = replace(SETTINGS, penalty_kwh_per_kh=0.5)
+    ready = _slot_of(T12, read.window.ready_at)
+    short = {}
+    for factor in (1.0, 10.0):
+        vs = replace(VS, return_penalty_factor=factor)
+        rec = _decide(read, comfort=HALL, t0=T12, settings=cheap, vs=vs)
+        assert rec["plan"]["status"] in ("optimal", "gap", "time_limit")
+        short[factor] = 22.3 - _hall(rec)[ready]
+    assert short[1.0] > 0.5
+    assert short[10.0] < 0.2
+
+
+def test_a_return_comfort_the_house_cannot_reach_never_makes_the_plan_infeasible():
+    read = window(T12 - timedelta(days=3), RETURN, T12)
+    vs = replace(VS, return_penalty_factor=1000.0)
+    rec = _decide(read, comfort={"day_min": {"hall_kitchen": 26.0}}, t0=T12, vs=vs)
+    assert rec["status"] == "planned"
+    assert rec["plan"]["status"] in ("optimal", "gap", "time_limit")
+    assert all(s["status"] != "infeasible" for s in rec["plan"]["solves"])
+    # it heats as hard as it can, and the shortfall is the model's, not the solver's
+    assert rec["plan"]["plan_heat_slots"] > 60
+    assert _hall(rec)[_slot_of(T12, RETURN)] < 26.0
 
 
 def test_the_dhw_history_repeats_over_a_horizon_longer_than_a_day():
@@ -615,6 +736,82 @@ def test_the_phase_and_invalid_gauges_are_one_hot_and_prelabelled():
     assert fam["battery_optimizer_climate_vacation_phase"][("none",)] == 1.0
 
 
+def _shortfall(view, shortfall):
+    from battery_optimizer.service.metrics import _climate_plan_families
+
+    mode = plan_export.resolve_mode("live", "off", live_allowed=True)
+    fams = _climate_plan_families(
+        {
+            "mode": mode,
+            "state": "no_plan",
+            "summary": None,
+            "vacation": view,
+            "vacation_return_shortfall": shortfall,
+        }
+    )
+    (fam,) = [f for f in fams if f.name.endswith("vacation_return_shortfall_kelvin")]
+    return {s.labels["room"]: s.value for s in fam.samples}
+
+
+def test_the_return_shortfall_gauge_has_one_sample_per_room():
+    v = vacation.view(window(NOW, NOW + timedelta(days=2), NOW), NOW, guard_c=12.0)
+    assert _shortfall(v, {"bedroom": 0.0, "hall_kitchen": 1.6}) == {
+        "bedroom": 0.0,
+        "hall_kitchen": 1.6,
+    }
+    assert _shortfall(v, None) == {}  # nothing known: no sample, never a false zero
+
+
+class _Store:
+    def __init__(self, states):
+        self._states = states
+
+    def get(self, entity):
+        return self._states.get(entity)
+
+
+def _runtime_stub(states):
+    from types import SimpleNamespace
+
+    from battery_optimizer.service.runtime import ShadowService
+
+    config = SimpleNamespace(climate_actuation=ClimateActuationSettings())
+    stub = SimpleNamespace(config=config, store=_Store(states))
+    return lambda view, now: ShadowService.vacation_return_shortfall(stub, view, now)
+
+
+def test_the_runtime_shortfall_is_measured_in_phase_ready_and_zero_otherwise():
+    rooms = ClimateActuationSettings().entities.rooms
+    now = NOW + timedelta(days=2, hours=-1)  # inside [ready_at, end) of the window below
+    states = {
+        rooms["bedroom"]: entity_state(
+            rooms["bedroom"], "heat", now, attributes={"current_temperature": 23.5}
+        ),
+        rooms["hall_kitchen"]: entity_state(
+            rooms["hall_kitchen"], "heat", now, attributes={"current_temperature": 22.9}
+        ),
+        # office_t: no state at all
+    }
+    shortfall = _runtime_stub(states)
+    ready = vacation.view(
+        window(NOW, NOW + timedelta(days=2), now),
+        now,
+        guard_c=12.0,
+        return_minimum={"bedroom": 21.0, "hall_kitchen": 24.5, "office_t": 21.0},
+    )
+    assert ready["phase"] == "ready"
+    got = shortfall(ready, now)
+    assert got["bedroom"] == 0.0
+    assert got["hall_kitchen"] == pytest.approx(1.6)
+    assert "office_t" not in got  # no reading: no sample
+    away = vacation.view(window(NOW, NOW + timedelta(days=5), now), now, guard_c=12.0)
+    assert set(shortfall(away, now).values()) == {0.0}
+    assert set(shortfall(away, now)) == set(rooms)
+    # a plan without the return comfort (none yet after a restart) leaves no sample in ready
+    unknown = vacation.view(window(NOW, NOW + timedelta(days=2), now), now, guard_c=12.0)
+    assert shortfall(unknown, now) == {}
+
+
 def test_the_actuator_vacation_metrics_are_exposed_and_prelabelled():
     from prometheus_client import generate_latest
 
@@ -668,6 +865,9 @@ def test_the_service_reads_the_helpers_and_serves_the_vacation(tmp_path):
     assert metric(service, "climate_vacation_phase", phase="away") == 1.0
     assert metric(service, "climate_vacation_phase", phase="none") == 0.0
     assert metric(service, "climate_vacation_invalid", reason="too_long") == 0.0
+    # away: every comfort room reports 0 (the gauge only measures a shortfall in phase ready)
+    for room in ("bedroom", "hall_kitchen", "office_t"):
+        assert metric(service, "climate_vacation_return_shortfall_kelvin", room=room) == 0.0
     (decision,) = _records(tmp_path / "data", "climate_decisions")
     assert decision["inputs"]["vacation"]["phase"] == "away"
     assert [r["closed"] for r in _records(tmp_path / "data", "climate_vacations")] == [False]
