@@ -1320,7 +1320,7 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
     if not 1.0 <= factor <= 1000.0:
         raise ValueError(f"service config: {name}.return_penalty_factor must be in 1 to 1000")
     dhw_raw = _section(raw, "dhw_switch")
-    _keys(dhw_raw, f"{name}.dhw_switch", ("enabled", "entity"))
+    _keys(dhw_raw, f"{name}.dhw_switch", ("enabled", "entity", "debounce_minutes"))
     dhw_entity = dhw_raw.get("entity", d.dhw_switch.entity)
     if (
         not isinstance(dhw_entity, str)
@@ -1328,9 +1328,17 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
         or not dhw_entity.startswith("input_boolean.")
     ):
         raise ValueError(f"service config: {name}.dhw_switch.entity must be an input_boolean ID")
+    debounce = _int(
+        dhw_raw.get("debounce_minutes", d.dhw_switch.debounce_minutes),
+        f"{name}.dhw_switch.debounce_minutes",
+        0,
+    )
+    if debounce > 360:
+        raise ValueError(f"service config: {name}.dhw_switch.debounce_minutes must be at most 360")
     dhw_switch = DhwSwitchSettings(
         enabled=_bool(dhw_raw.get("enabled", d.dhw_switch.enabled), f"{name}.dhw_switch.enabled"),
         entity=dhw_entity,
+        debounce_minutes=debounce,
     )
     return VacationSettings(
         enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),

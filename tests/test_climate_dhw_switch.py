@@ -121,6 +121,84 @@ def test_the_switch_is_written_on_when_the_absence_ends_or_is_cancelled(window, 
     assert d.after == DhwSwitchState(False, T.isoformat(), None)
 
 
+HELD = DhwSwitchState(True, T.isoformat(), None)
+DEBOUNCE = timedelta(minutes=30)
+
+
+def test_a_window_that_no_longer_holds_the_absence_is_waited_out_for_the_debounce():
+    at = T + timedelta(days=2)
+    d = decide(HELD, None, at, "off", DEBOUNCE)
+    assert d.action is None and d.intended == "off" and d.state.lost_since == at.isoformat()
+    later = decide(d.state, None, at + timedelta(minutes=29), "off", DEBOUNCE)
+    assert later.action is None and later.state == d.state
+    done = decide(d.state, None, at + DEBOUNCE, "off", DEBOUNCE)
+    assert (done.action, done.reason, done.intended) == ("on", "window_cleared", "on")
+    assert done.after == DhwSwitchState(False, T.isoformat(), None)  # lost_since cleared
+
+
+def test_a_valid_window_with_the_same_leave_ends_the_wait_and_keeps_ownership():
+    at = T + timedelta(days=2)
+    waiting = decide(HELD, None, at, "off", DEBOUNCE).state
+    back = decide(waiting, WINDOW, at + timedelta(minutes=10), "off", DEBOUNCE)
+    assert back.action is None and back.intended == "off" and back.state == HELD
+    # and then no leftover clock: a gap long after the first one starts a new debounce
+    again = decide(back.state, None, at + timedelta(hours=5), "off", DEBOUNCE)
+    assert again.action is None and again.state.lost_since == (at + timedelta(hours=5)).isoformat()
+
+
+def test_a_later_return_with_the_same_leave_is_not_a_cancel():
+    later = replace(WINDOW, end=END + timedelta(days=3), ready_at=READY + timedelta(days=3))
+    for at in (READY, END, END + timedelta(days=1)):
+        d = decide(HELD, later, at, "off", DEBOUNCE)
+        assert d.action is None and d.intended == "off" and d.state == HELD
+    d = decide(HELD, later, later.ready_at, "off", DEBOUNCE)
+    assert (d.action, d.reason) == ("on", "ready_at")
+
+
+def test_ready_at_is_never_debounced_and_a_failed_write_stays_due_after_the_window_ended():
+    d = decide(HELD, WINDOW, READY, "off", DEBOUNCE)
+    assert (d.action, d.reason) == ("on", "ready_at") and d.state.due
+    # the write failed; at the retry the window is over (None): no debounce for a due switch-on
+    retry = decide(d.state, None, END + timedelta(hours=1), "off", DEBOUNCE)
+    assert (retry.action, retry.reason) == ("on", "window_cleared")
+    # a Return moved later before the write lands takes the due flag back
+    later = replace(WINDOW, end=END + timedelta(days=3), ready_at=READY + timedelta(days=3))
+    held = decide(d.state, later, READY + timedelta(minutes=5), "off", DEBOUNCE)
+    assert held.action is None and held.state == HELD
+
+
+def test_a_start_moved_into_the_future_is_waited_out_too():
+    moved = replace(WINDOW, start=T + timedelta(days=3))
+    at = T + timedelta(days=2)
+    assert decide(HELD, moved, at, "off", DEBOUNCE).action is None
+    d = decide(HELD, moved, at + DEBOUNCE, "off", DEBOUNCE)
+    assert d.action is None  # first sight starts the clock; a later tick finds it run out
+    state = decide(HELD, moved, at, "off", DEBOUNCE).state
+    d = decide(state, moved, at + DEBOUNCE, "off", DEBOUNCE)
+    assert (d.action, d.reason) == ("on", "window_changed")
+
+
+def test_after_the_debounce_an_unreadable_switch_waits_and_a_new_leave_is_a_new_edge():
+    at = T + timedelta(days=2)
+    waiting = replace(HELD, lost_since=(at - DEBOUNCE).isoformat())
+    d = decide(waiting, None, at, None, DEBOUNCE)
+    assert d.action is None and d.intended == "on"
+    written = decide(waiting, None, at, "off", DEBOUNCE).after
+    assert written == DhwSwitchState(False, T.isoformat(), None)
+    new = replace(WINDOW, start=at + timedelta(hours=1), end=END, ready_at=READY)
+    edge = decide(written, new, at + timedelta(hours=1), "on", DEBOUNCE)
+    assert (edge.action, edge.reason) == ("off", "leave")
+    same = decide(written, WINDOW, at + timedelta(hours=1), "on", DEBOUNCE)
+    assert same.action is None  # the same Leave is not a new edge
+
+
+def test_the_owner_switching_on_ends_the_wait():
+    at = T + timedelta(days=2)
+    waiting = decide(HELD, None, at, "off", DEBOUNCE).state
+    d = decide(waiting, None, at + timedelta(minutes=5), "on", DEBOUNCE)
+    assert d.reason == "owner_override" and d.state == DhwSwitchState(False, T.isoformat(), None)
+
+
 def test_the_switch_is_never_written_on_when_the_optimizer_did_not_switch_it_off():
     for window, at in ((WINDOW, READY), (None, T), (WINDOW, END + timedelta(days=1))):
         assert decide(DhwSwitchState(), window, at, "off").action is None
@@ -141,7 +219,14 @@ def test_an_off_write_of_unknown_outcome_is_resolved_from_the_switch():
 def test_state_round_trip_and_validation():
     state = DhwSwitchState(True, T.isoformat(), None)
     assert DhwSwitchState.from_json(json.loads(json.dumps(state.to_json()))) == state
-    for bad in ({"off_by_optimizer": "yes"}, {"handled_start": 3}, {"pending_start": []}):
+    waiting = DhwSwitchState(True, T.isoformat(), None, T.isoformat())
+    assert DhwSwitchState.from_json(waiting.to_json()) == waiting
+    for bad in (
+        {"off_by_optimizer": "yes"},
+        {"handled_start": 3},
+        {"pending_start": []},
+        {"lost_since": "yesterday"},
+    ):
         with pytest.raises(ValueError):
             DhwSwitchState.from_json(bad)
     assert DhwSwitchState.from_json({}) == DhwSwitchState()
@@ -197,7 +282,7 @@ def build(clock, *, switch="on", start=T, end=END, owner="live", **kw):
 
 
 class Rig:
-    def __init__(self, clock, store, *, mode="live", state=None, **ha_kw):
+    def __init__(self, clock, store, *, mode="live", state=None, debounce_minutes=30, **ha_kw):
         self.clock, self.store = clock, store
         self.ha = Home(store, clock, **ha_kw)
         self.metrics = ServiceMetrics(climate_actuation=True)
@@ -214,6 +299,7 @@ class Rig:
         async def record(at, rec):
             self.records.append(rec)
 
+        vacation = replace(VS, dhw_switch=replace(VS.dhw_switch, debounce_minutes=debounce_minutes))
         self.actuator = ClimateActuator(
             settings=ClimateActuationSettings(mode=mode),
             owner_entity=OWNER,
@@ -222,7 +308,7 @@ class Rig:
             send=self.ha.send,
             record=record,
             metrics=self.metrics,
-            vacation=VS,
+            vacation=vacation,
             tz=TZ,
             dhw_state=state,
             persist_dhw=persist,
@@ -353,29 +439,165 @@ def test_an_owner_toggle_during_the_trip_sticks():
     assert len(rig.ha.dhw_calls()) == 1
 
 
-def test_a_cancel_switches_it_on_at_once():
+def _dhw_record(record):
+    return next((w for w in record["writes"] if w["role"] == "dhw_switch"), None)
+
+
+def test_a_cancel_switches_it_on_only_after_the_debounce():
     clock = away_clock()
     rig = Rig(clock, build(clock))
     rig.tick()
     set_window(rig.store, clock, T, T)  # Leave == Return: the owner's cancel
-    record = rig.tick(T + timedelta(days=1))
+    cancelled = T + timedelta(days=1)
+    record = rig.tick(cancelled)
+    assert len(rig.ha.dhw_calls()) == 1 and record["dhw_switch"]["intended"] == "off"
+    assert record["dhw_switch"]["lost_since"] == cancelled.isoformat()
+    assert rig.saved[-1]["lost_since"] == cancelled.isoformat()  # the debounce survives a restart
+    rig.tick(cancelled + timedelta(minutes=29))
+    assert len(rig.ha.dhw_calls()) == 1
+    record = rig.tick(cancelled + timedelta(minutes=30))
     assert rig.ha.dhw_calls()[-1] == ("input_boolean", "turn_on", DHW)
-    assert next(w for w in record["writes"] if w["role"] == "dhw_switch")["reason"] == (
-        "window_cleared"
+    assert _dhw_record(record)["reason"] == "window_cleared"
+    assert rig.saved[-1] == DhwSwitchState(False, T.isoformat(), None).to_json()
+
+
+def test_a_brief_invalid_window_with_the_same_leave_writes_nothing_and_keeps_ownership():
+    clock = away_clock()
+    rig = Rig(clock, build(clock))
+    rig.tick()
+    gap = T + timedelta(days=1)
+    set_window(rig.store, clock, END, T, at=gap - timedelta(minutes=1))  # Return before Leave
+    rig.tick(gap)
+    rig.tick(gap + timedelta(minutes=10))
+    assert rig.actuator.dhw_state.lost_since is not None
+    set_window(rig.store, clock, T, END + timedelta(days=2), at=gap + timedelta(minutes=11))
+    record = rig.tick(gap + timedelta(minutes=12))  # valid again, same Leave
+    assert len(rig.ha.dhw_calls()) == 1
+    assert rig.actuator.dhw_state == DhwSwitchState(True, T.isoformat(), None)
+    assert record["dhw_switch"]["intended"] == "off" and rig.saved[-1]["lost_since"] is None
+    # a long time after the debounce would have run out: still held, switched on at the new ready_at
+    rig.tick(END + timedelta(hours=1))
+    assert len(rig.ha.dhw_calls()) == 1
+    rig.tick(END + timedelta(days=2) - timedelta(hours=2))
+    assert rig.ha.dhw_calls()[-1] == ("input_boolean", "turn_on", DHW)
+
+
+def test_one_helper_unknown_while_editing_is_a_brief_gap_too():
+    clock = away_clock()
+    rig = Rig(clock, build(clock))
+    rig.tick()
+    gap = T + timedelta(days=1)
+    rig.store.apply(entity_state(VS.end_entity, "unknown", gap))  # unparseable: rejected
+    rig.tick(gap)
+    rig.tick(gap + timedelta(minutes=20))
+    assert len(rig.ha.dhw_calls()) == 1
+    rig.store.apply(entity_state(VS.end_entity, local(END), gap + timedelta(minutes=21)))
+    rig.tick(gap + timedelta(minutes=22))
+    assert len(rig.ha.dhw_calls()) == 1 and rig.actuator.dhw_state.lost_since is None
+
+
+def test_moving_return_later_mid_trip_keeps_the_switch_off_until_the_new_ready_at():
+    clock = away_clock()
+    rig = Rig(clock, build(clock))
+    rig.tick()
+    new_end = END + timedelta(days=5)
+    set_window(rig.store, clock, T, new_end, at=clock.now() + timedelta(minutes=1))
+    for at in (T + timedelta(days=3), READY, END, END + timedelta(days=4)):
+        rig.tick(at)  # the old ready_at and Return pass: the optimizer still owns the switch
+    assert len(rig.ha.dhw_calls()) == 1 and rig.actuator.dhw_state.lost_since is None
+    rig.tick(new_end - timedelta(hours=2))
+    assert rig.ha.dhw_calls()[-1] == ("input_boolean", "turn_on", DHW)
+
+
+def test_moving_return_earlier_switches_on_at_the_new_ready_at_without_debounce():
+    clock = away_clock()
+    rig = Rig(clock, build(clock))
+    rig.tick()
+    new_end = T + timedelta(days=2)
+    set_window(rig.store, clock, T, new_end, at=clock.now() + timedelta(minutes=1))
+    rig.tick(new_end - timedelta(hours=2))
+    assert rig.ha.dhw_calls()[-1] == ("input_boolean", "turn_on", DHW)
+
+
+def test_a_new_leave_after_the_debounce_wrote_on_is_a_new_leave_edge():
+    clock = away_clock()
+    rig = Rig(clock, build(clock))
+    rig.tick()
+    gap = T + timedelta(days=1)
+    set_window(rig.store, clock, T, T, at=gap - timedelta(minutes=1))  # cancelled
+    rig.tick(gap)
+    rig.tick(gap + timedelta(minutes=30))
+    assert rig.ha.dhw_calls()[-1] == ("input_boolean", "turn_on", DHW)
+    new_start = gap + timedelta(hours=2)
+    set_window(
+        rig.store, clock, new_start, new_start + timedelta(days=3), at=gap + timedelta(minutes=45)
     )
+    record = rig.tick(new_start + timedelta(minutes=1))
+    assert [c[1] for c in rig.ha.dhw_calls()] == ["turn_off", "turn_on", "turn_off"]
+    assert _dhw_record(record)["reason"] == "leave"
+    assert rig.actuator.dhw_state == DhwSwitchState(True, new_start.isoformat(), None)
 
 
-def test_an_invalid_window_switches_it_on_but_unavailable_helpers_keep_it_off():
+def test_the_same_leave_after_the_debounce_wrote_on_stays_on():
+    clock = away_clock()
+    rig = Rig(clock, build(clock))
+    rig.tick()
+    gap = T + timedelta(days=1)
+    set_window(rig.store, clock, T, T, at=gap - timedelta(minutes=1))
+    rig.tick(gap)
+    rig.tick(gap + timedelta(minutes=30))
+    set_window(rig.store, clock, T, END, at=gap + timedelta(minutes=31))  # back, same Leave
+    rig.tick(gap + timedelta(minutes=32))
+    assert [c[1] for c in rig.ha.dhw_calls()] == ["turn_off", "turn_on"]
+
+
+def test_a_restart_inside_the_debounce_resumes_it():
+    clock = away_clock()
+    first = Rig(clock, build(clock))
+    first.tick()
+    gap = T + timedelta(days=1)
+    set_window(first.store, clock, T, T, at=gap - timedelta(minutes=1))
+    first.tick(gap)
+    state = DhwSwitchState.from_json(first.saved[-1])
+    store = build(clock, switch="off", start=T, end=T)
+    second = Rig(clock, store, state=state)
+    second.tick(gap + timedelta(minutes=29))
+    assert second.ha.dhw_calls() == []
+    second.tick(gap + timedelta(minutes=30))  # the clock started before the restart
+    assert second.ha.dhw_calls() == [("input_boolean", "turn_on", DHW)]
+
+
+def test_the_owner_switching_on_during_the_debounce_ends_it():
+    clock = away_clock()
+    rig = Rig(clock, build(clock))
+    rig.tick()
+    set_window(rig.store, clock, T, T, at=clock.now() + timedelta(minutes=1))
+    rig.tick(T + timedelta(days=1))
+    set_switch(rig.store, clock, "on")
+    rig.tick(T + timedelta(days=1, minutes=5))
+    assert rig.actuator.dhw_state == DhwSwitchState(False, T.isoformat(), None)
+    rig.tick(T + timedelta(days=1, hours=2))
+    assert len(rig.ha.dhw_calls()) == 1
+
+
+def test_a_zero_debounce_switches_on_at_once():
+    clock = away_clock()
+    rig = Rig(clock, build(clock), debounce_minutes=0)
+    rig.tick()
+    set_window(rig.store, clock, T, T, at=clock.now() + timedelta(minutes=1))
+    rig.tick(T + timedelta(days=1))
+    assert rig.ha.dhw_calls()[-1] == ("input_boolean", "turn_on", DHW)
+
+
+def test_unavailable_helpers_keep_the_window_and_the_switch_off():
     clock = away_clock()
     rig = Rig(clock, build(clock))
     rig.tick()
     for entity in (VS.start_entity, VS.end_entity):  # HA restarting
-        rig.store.apply(entity_state(entity, "unavailable", clock.now()))
+        rig.store.apply(entity_state(entity, "unavailable", clock.now() + timedelta(seconds=1)))
     rig.tick(T + timedelta(days=1))
-    assert len(rig.ha.dhw_calls()) == 1
-    set_window(rig.store, clock, END, T, at=clock.now() + timedelta(seconds=5))  # end < start
-    rig.tick(T + timedelta(days=1, minutes=5))
-    assert rig.ha.dhw_calls()[-1] == ("input_boolean", "turn_on", DHW)
+    rig.tick(T + timedelta(days=1, hours=2))
+    assert len(rig.ha.dhw_calls()) == 1 and rig.actuator.dhw_state.lost_since is None
 
 
 def test_dry_run_records_the_intended_write_and_sends_and_saves_nothing():
@@ -578,7 +800,8 @@ def test_the_state_file_round_trips_through_the_sink(tmp_path):
 def test_the_config_parses_validates_and_tracks_the_entity():
     from battery_optimizer.service.config import ClimateShadowSettings, _parse_vacation
 
-    assert _parse_vacation({}).dhw_switch == DhwSwitchSettings(False, DHW)
+    assert _parse_vacation({}).dhw_switch == DhwSwitchSettings(False, DHW, 30)
+    assert _parse_vacation({"dhw_switch": {"debounce_minutes": 0}}).dhw_switch.debounce_minutes == 0
     parsed = _parse_vacation({"dhw_switch": {"enabled": True, "entity": "input_boolean.other"}})
     assert parsed.dhw_switch == DhwSwitchSettings(True, "input_boolean.other")
     assert "input_boolean.other" in replace(ClimateShadowSettings(), vacation=parsed).entities()
@@ -588,6 +811,9 @@ def test_the_config_parses_validates_and_tracks_the_entity():
         {"dhw_switch": {"entity": "nonsense"}},
         {"dhw_switch": {"enabled": "yes"}},
         {"dhw_switch": {"unknown": 1}},
+        {"dhw_switch": {"debounce_minutes": -1}},
+        {"dhw_switch": {"debounce_minutes": 361}},
+        {"dhw_switch": {"debounce_minutes": 1.5}},
     ):
         with pytest.raises(ValueError):
             _parse_vacation(raw)
@@ -599,7 +825,7 @@ def test_the_committed_config_enables_the_switch_and_the_live_actuator_may_use_i
     from battery_optimizer.service.config import load_service_config
 
     committed = load_service_config(REPO / "config" / "service.yaml")
-    assert committed.climate_shadow.vacation.dhw_switch == DhwSwitchSettings(True, DHW)
+    assert committed.climate_shadow.vacation.dhw_switch == DhwSwitchSettings(True, DHW, 30)
     live = {
         "climate_actuation.mode": "live",
         "climate_shadow.enabled": True,

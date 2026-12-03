@@ -492,8 +492,14 @@ optimizer now does it.
    (`already_off`), and never written `on` later.
 2. **`ready_at`.** If, and only if, the optimizer switched it off, it is written `on` at `ready_at`, which makes the
    control register that day's cycles again (a cycle due in the current hour is forced at once; the tank is
-   otherwise on the heat pump's own control) before the Return. The same happens at once when the window is cancelled,
-   rejected or moved out of the absence (`window_cleared`, `window_changed`). Unavailable helpers keep the last
+   otherwise on the heat pump's own control) before the Return. A new Return (or `ready_at`) with an unchanged `start`
+   is **not** a cancel: the switch stays off and is written `on` at the new `ready_at`, however far the trip is
+   extended. A cancel, a rejected window (Return before Leave, one helper unknown while the owner edits) or a start
+   moved into the future writes `on` only after it has lasted `debounce_minutes` (default 30; `window_cleared`,
+   `window_changed`); the window valid again with the same `start` within that time writes nothing and the
+   optimizer keeps the switch. After the `on` was written, a valid window with a new `start` is a new Leave edge
+   (off again, owned again); the same `start` is not (the switch stays on). A due switch-on (`ready_at` passed) is
+   never debounced, also when a failed write is retried after the window ended. Unavailable helpers keep the last
    window as before, so a restarting Home Assistant does not switch it back on.
 3. **The owner wins.** A switch read `on` while the optimizer holds it off is the owner's toggle: the optimizer lets
    go and writes nothing more (`owner_override`). Nothing is written every tick, so a manual toggle sticks.

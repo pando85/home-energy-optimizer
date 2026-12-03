@@ -168,6 +168,7 @@ write (`climate_actuation.mode: live` and the owner's select `live`; `dry_run` r
 | Key | Default | Meaning |
 |---|---|---|
 | `dhw_switch.enabled` | `false` (committed file: `true`) | `false`: the helper is neither read nor written, and not in the write allowlist |
+| `dhw_switch.debounce_minutes` | `30` (0 to 360) | A cancelled or rejected window (the owner editing the dates, one helper unknown) or a start moved into the future switches the helper back on only after this long; 0 is at once. `ready_at` is never debounced, and a new Return with the same Leave never switches it on early |
 | `dhw_switch.entity` | `input_boolean.appdaemon_dhw_enable` | An `input_boolean`; must not be the kill switch, the legacy toggle or any other entity of `climate_actuation` / `actuation` |
 
 Two more keys of `climate_shadow` (live decision only; [ADR-0010 amendment 2026-12-03](adr/0010-vacation-mode.md#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss),

@@ -1676,7 +1676,7 @@ The owner sets **Leave** and **Return** (`climate_shadow.vacation`, two `input_d
   safe state (with the restart grace for an unavailable mode sensor). From `ready_at` the normal floors apply.
 - **Hot-water switch** (`climate_shadow.vacation.dhw_switch`, [ADR-0010 amendment 2026-12-03](adr/0010-vacation-mode.md#amendment-2026-12-03-hot-water-switch)).
   The actuator switches the AppDaemon hot-water control's enable helper (`input_boolean.appdaemon_dhw_enable`)
-  **off at Leave** and **on at `ready_at`** (or at once on a cancel, a rejected or moved window), independent of the
+  **off at Leave** and **on at `ready_at`** (or, after `dhw_switch.debounce_minutes`, 30 by default, on a cancel, a rejected window or a start moved into the future; a later Return with the same Leave keeps it off until the new `ready_at`, and a window valid again with the same Leave within the debounce changes nothing), independent of the
   plan and of the heating hold. Edge-triggered: one write per edge, never per tick, so the owner's manual toggle
   during the trip sticks (a switch read `on` while the optimizer holds it off means the owner took over; one that
   was `off` at Leave is the owner's and is never switched on). `service/v1/state/climate_dhw_switch.json` remembers
