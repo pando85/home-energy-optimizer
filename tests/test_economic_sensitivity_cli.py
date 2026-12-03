@@ -1111,14 +1111,30 @@ class TestOutputHygiene:
         assert "inside the dataset directory" in message
         assert not inside.exists()
 
-    def test_a_shared_string_prefix_is_not_mistaken_for_the_repo(self, runner) -> None:
-        """The old lexical ``startswith`` check refused paths outside the work tree."""
-        inside, worktree = runner._inside_git_worktree(REPO_ROOT)
-        assert inside and worktree is not None
+    def test_a_shared_string_prefix_is_not_mistaken_for_the_repo(
+        self, runner, tmp_path: Path
+    ) -> None:
+        """The old lexical ``startswith`` check refused paths outside the work tree.
+
+        The work tree is a scratch one under ``tmp_path`` so the sibling is outside every git
+        tree wherever the checkout under test lives (a worktree nested inside another checkout
+        has every sibling inside that checkout).
+        """
+        # The real checkout is detected as a work tree, whatever its location.
+        inside, root = runner._inside_git_worktree(REPO_ROOT)
+        assert inside and root is not None
+        worktree = tmp_path / "repo"
+        (worktree / ".git").mkdir(parents=True)
+        inside, root = runner._inside_git_worktree(worktree / "hack")
+        assert inside and root == worktree
         sibling = Path(f"{worktree}-not-the-repo/econ-sensitivity")
+        assert str(sibling).startswith(str(worktree))  # the lexical trap is really set
         assert runner._resolve_output_dir(sibling) == sibling
+        # A path really inside it is still refused.
+        with pytest.raises(SystemExit, match="inside the git work tree"):
+            runner._resolve_output_dir(worktree / "out")
         # Nothing was created on the way to deciding that.
-        assert not sibling.exists()
+        assert not sibling.exists() and not (worktree / "out").exists()
 
     def test_real_output_outside_the_repo_is_written(self, runner, main_env) -> None:
         out = _fresh_out(main_env, "private")
