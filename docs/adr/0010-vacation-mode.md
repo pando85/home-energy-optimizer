@@ -3,7 +3,8 @@
 - **Status:** **Accepted 2026-11-23 for v1** (owner). v1 is built (this ADR's [Decision](#decision-v1)); the items
   under [After the first vacation](#after-the-first-vacation) are agreed directions, not built, except the observer
   fast restart, built by the [amendment of 2026-12-03](#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss)
-  together with a telemetry freshness check and the hold on telemetry loss. Nothing here changes the write
+  together with a telemetry freshness check and the hold on telemetry loss, and the empty-house load profile of the
+  battery planner, built by the [amendment of 2026-12-03](#amendment-2026-12-03-vacation-load-profile). Nothing here changes the write
   allowlist of [ADR-0009](0009-live-climate-control.md).
 - **Date:** 2026-11-23
 - **Decision owners:** Homelab maintainers (the owner took the decisions below on 2026-11-23)
@@ -270,7 +271,8 @@ Agreed directions, not built:
   alternative, retiring AppDaemon `dhw_control.py` and letting the optimizer switch DHW off, needs a new allowlisted
   write anyway (`switch.aquarea_holiday_mode`, main power or a `Heat`-only mode). During an absence: no boost, and a
   sterilization cycle plus a reheat by `ready_at`. DHW costs about 1.5 kWh/day of electricity in an empty week.
-- **Load forecast:** an empty-house load profile for the battery planner during a vacation.
+- **Load forecast** (built, [amendment 2026-12-03](#amendment-2026-12-03-vacation-load-profile)): an empty-house
+  load profile for the battery planner during a vacation.
 
 ## Alternatives considered
 
@@ -440,3 +442,35 @@ production at the next real event (a vacation). Offline checks on existing data 
 catch a clearly broken model, not a bar for perfection. After each event the follow-up analysis
 (`hack/climate_vacation_followup.py`) drives the next fix release. The safety nets are the 12 degC guard, the
 recovery-slack alert, the late-warm-up alert, the 2 h margin and the config switch as the rollback.
+
+## Amendment 2026-12-03 (vacation load profile)
+
+**Problem.** The battery planner's load forecast is the trailing 28-day same-slot mean of the whole-house gross
+load. In the first vacation's away phase it forecast 18.5 kWh a day against 12.1 measured (+6.4, per-slot MAE
+353 W), because the days it averages are occupied. The empty house keeps an always-on floor of about 420 W (78 %
+of the occupied non-heat-pump load), which rose by about 150 W in early October 2026, so the earlier absences
+describe a different house ([data](../components/battery-load-forecast.md#vacation-load-profile-2026-12-03)).
+
+**Decision.** Inside a valid vacation window (the same Leave and Return read as the climate side, a rejected
+window does not count, the last window is held while the helpers are unavailable) the battery planner's load
+forecast of every slot that starts in `[Leave, ready_at - warmup_hours)` (`planning.vacation_load.warmup_hours`,
+36) is an empty-house profile: the median by local hour of day of the gross load over the away slots of the recorded
+windows (`climate_vacations`, at most 180 days old, at least 2 days of data), else the 10th percentile by hour of
+the trailing history. The warm-up (from `ready_at - 36 h` to the Return) and the days after it keep the normal
+forecast, so the heat pump's own history still carries its warm-up and nothing is blended. Switch
+`planning.vacation_load.enabled` (default on). The plan records say which profile was used
+(`forecast_meta.vacation_load`, `/status`, three gauges).
+
+**Boundaries.** Read-only and planning-only: no new write, the allowlist is unchanged. The battery side reads the
+owner's window and its own measured history, never the climate plan (ADR-0006): the warm-up boundary is a
+constant, not the plan's `recovery_start`. The profile is the whole-house load, heat pump included, because the
+service has no separate heat-pump history and an empty house's standby and hot water (about 2 kWh a day) are real
+load.
+
+**Check** (offline replay of the first vacation, `hack/vacation_load_profile.py`): forecast
+10.7 kWh a day against 12.1 measured, MAE 117 W (353 W before), bias -58 W (+268 W); a day-ahead battery replay
+of its eight days: meter cost -2.1 %. Not a release gate: the profile is used at the next vacation and judged on
+its own plan records.
+
+**Open.** The 28-day window still holds the empty days after the Return; the warm-up's heat is under-forecast
+(no exported plan electricity); a changed always-on load makes an old recorded profile wrong (`max_age_days`).

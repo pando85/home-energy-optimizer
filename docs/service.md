@@ -81,7 +81,9 @@ The heat pump has its own, independent switch: `climate_actuation.mode` (`shadow
   the 28-day same-slot mean `policies.forecast_load_trailing_slot_mean`), run through
   `load_forecast.run_forecaster` with the information cut at the local midnight of the decision day,
   which is the `CausalForecastProvider` rule. Config validation rejects oracle forecasters such as
-  `perfect`.
+  `perfect`. Inside an owner-set vacation window the away slots read the empty-house profile of
+  `service/vacation_load.py` instead (`planning.vacation_load`,
+  [battery-load-forecast](components/battery-load-forecast.md#vacation-load-profile-2026-12-03)).
 * **History:** `extract_prom.query_range_vector` (instant queries over range vectors, never
   `query_range`), `build.stitch_series` / `counter_deltas` / `allocate_energy`.
 * **Execution clipping:** `policies._clip_plan_to_model_bounds`, used by the rolling-horizon benchmark
@@ -386,6 +388,9 @@ ID, price, timestamp or household reading is a label.
 | `load_forecast_scored_slots_total`, `load_forecast_kwh_total`, `load_actual_kwh_total`, `load_forecast_abs_error_kwh_total` | counter, at slot close, over the slots with a forecast of that plan and a measured gross load | `plan` |
 | `history_refresh_total` | counter | `result` |
 | `history_usable_slots`, `history_age_seconds`, `terminal_value_eur_per_kwh` | gauge | — |
+| `vacation_load_profile` | gauge 0/1: which load profile the latest plan's forecast used inside a vacation window (`none`: the normal forecast); [battery-load-forecast](components/battery-load-forecast.md#vacation-load-profile-2026-12-03). Only with the climate shadow and its vacation mode on | `source` (`recorded`, `fallback_quantile`, `none`) |
+| `vacation_load_slots` | gauge: slots of the latest plan's forecast replaced by the empty-house profile | — |
+| `vacation_load_profile_daily_kwh` | gauge: daily energy of the profile in hand (absent without one) | `source` |
 | `planner_storage_value_eur_per_kwh` | gauge: the latest plan's [marginal value of stored energy](#storage-value-of-the-plan) at the end of its first slot, EUR per AC kWh discharged (absent when the extra solve found none) | — |
 | `shadow_slots_total` | counter | `decision` (`intent`, `late_intent`, `no_plan`, `plan_expired`, `not_ready`, `not_observed`) |
 | `shadow_planned_energy_kwh_total`, `shadow_actual_battery_energy_kwh_total` | counter | `direction` |

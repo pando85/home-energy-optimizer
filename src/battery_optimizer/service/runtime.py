@@ -101,12 +101,14 @@ import logging
 import math
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from battery_optimizer.climate import plan_export, vacation
 from battery_optimizer.climate.shadow import LiveInputs, detect_optimizer_regime, detect_regime
@@ -138,7 +140,7 @@ from .full_charge import (
 )
 from .ha_client import HACommandError, HARestClient, HAWebSocketClient, WSTransport
 from .ha_guard import actuation_allowlist
-from .history import ForecastUnavailableError, LoadHistory, forecast_load
+from .history import ForecastUnavailableError, LoadForecast, LoadHistory, forecast_load
 from .metrics import ServiceMetrics
 from .observer import SlotMeasurements, SlotObserver, normalise_value
 from .plan_tracker import (
@@ -162,6 +164,14 @@ from .sink import ShadowSink
 from .thermal import refit as refit_thermal_model
 from .thermal_tracker import ThermalTracker
 from .timegrid import floor_slot, local_date, local_day_bounds_utc, next_slot_boundary
+from .vacation_load import (
+    AbsenceSlots,
+    EmptyHouseProfile,
+    absence_intervals,
+    apply_profile,
+    away_end,
+    make_profile,
+)
 from .virtual_battery import SlotStep, intent_energy_kwh, soc_violation, step_virtual_battery
 
 __all__ = ["NotReadyError", "Readiness", "ShadowService"]
@@ -169,6 +179,11 @@ __all__ = ["NotReadyError", "Readiness", "ShadowService"]
 log = logging.getLogger(__name__)
 
 HistoryFetcher = Callable[[datetime, date], LoadHistory]
+#: Gross load of UTC intervals on the slot grid: ``(starts, load_kwh, usable)``
+#: (:meth:`PrometheusHistory.fetch_intervals`).
+AbsenceFetcher = Callable[
+    [Sequence[tuple[datetime, datetime]]], tuple[tuple[datetime, ...], np.ndarray, np.ndarray]
+]
 Planner = Callable[[PlanningSnapshot], PlanResult]
 
 _HISTORY_RETRY_S = 600.0
@@ -322,6 +337,7 @@ class ShadowService:
         ws_transport: WSTransport | None = None,
         rest_transport: Any = None,
         history_fetcher: HistoryFetcher | None = None,
+        absence_fetcher: AbsenceFetcher | None = None,
         planner: Planner = run_planner,
         enable_ha: bool = True,
         climate_job_factory: Callable[[], ClimateShadowJob] | None = None,
@@ -336,6 +352,7 @@ class ShadowService:
         self.sink = ShadowSink(data_dir)
         self._planner = planner
         self._history_fetcher = history_fetcher
+        self._absence_fetcher = absence_fetcher
         self._interval = config.planning.interval_seconds
         self._tz = config.tz
 
@@ -448,6 +465,11 @@ class ShadowService:
         self.history: LoadHistory | None = None
         self.history_error: str | None = None
         self._history_last_attempt: float | None = None
+        #: The empty-house load profile of a vacation (:mod:`.vacation_load`), the key it was built
+        #: for, and the monotonic time of the last failed fetch (it retries later).
+        self.vacation_profile: EmptyHouseProfile | None = None
+        self._vacation_profile_key: tuple[Any, ...] | None = None
+        self._vacation_profile_attempt: float | None = None
         self.forecast_error: str | None = None
 
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bo-planner")
@@ -1206,14 +1228,7 @@ class ShadowService:
         load = None
         if self.history is not None:
             with contextlib.suppress(ForecastUnavailableError, ValueError):
-                load = forecast_load(
-                    self.history,
-                    [current],
-                    tz=self._tz,
-                    window_days=self.config.planning.forecast_window_days,
-                    interval_seconds=self._interval,
-                    forecaster=self.config.planning.load_forecaster,
-                ).load_kwh[0]
+                load = self.load_forecast([current], self.clock.now()).load_kwh[0]
         try:
             spec, limit, _ = battery_spec_from_tariff(self.tariff, self.virtual_soc)
         except ValueError:
@@ -1228,6 +1243,129 @@ class ShadowService:
             import_limit_kw=limit,
         )
         return step.soc_end_frac
+
+    # ------------------------------------------------------------------ load forecast
+
+    def load_forecast(self, starts: Sequence[datetime], now: datetime) -> LoadForecast:
+        """The load forecast of *starts*: the registered forecaster, and inside the owner's vacation
+        window the empty-house profile on the away slots (:mod:`.vacation_load`)."""
+        assert self.history is not None
+        forecast = forecast_load(
+            self.history,
+            starts,
+            tz=self._tz,
+            window_days=self.config.planning.forecast_window_days,
+            interval_seconds=self._interval,
+            forecaster=self.config.planning.load_forecaster,
+        )
+        window = self.vacation_load_window(now)
+        if window is None:
+            return forecast
+        return apply_profile(
+            forecast,
+            window,
+            self.vacation_profile,
+            self.config.planning.vacation_load,
+            tz=self._tz,
+        )
+
+    def vacation_load_window(self, now: datetime) -> vacation.VacationWindow | None:
+        """The owner's valid vacation window, read as the climate side reads it (a rejected window
+        is none; helpers that are merely unavailable keep the last one), ``None`` when the climate
+        shadow or its vacation mode is off."""
+        shadow = self.config.climate_shadow
+        if not (shadow.enabled and shadow.vacation.enabled):
+            return None
+        read = self.vacation_read(now)
+        if self.climate is not None:
+            return self.climate.held_window(read, now)
+        return read.window
+
+    def _vacation_profile_wanted(self, now: datetime) -> vacation.VacationWindow | None:
+        """The window whose away phase the planning horizon still reaches, else ``None``."""
+        settings = self.config.planning.vacation_load
+        window = self.vacation_load_window(now)
+        if window is None or not settings.enabled or self.history is None:
+            return None
+        horizon_end = now + timedelta(
+            seconds=self._interval * self.config.planning.max_horizon_slots
+        )
+        if window.start >= horizon_end or away_end(window, settings) <= now:
+            return None
+        return window
+
+    async def refresh_vacation_profile(self) -> bool:
+        """Build the empty-house profile while a vacation's away phase is in the planning horizon
+        (never otherwise: no fetch outside a vacation).  Once per window, history day and set of
+        recorded away intervals; a failed fetch keeps the fallback and retries in ten minutes.
+        True when the profile changed."""
+        now = self.clock.now()
+        window = self._vacation_profile_wanted(now)
+        history = self.history
+        if window is None or history is None or history.cutoff_day != local_date(now, self._tz):
+            self._vacation_profile_key = None
+            return False
+        settings = self.config.planning.vacation_load
+        recorded = self.climate.recorded_windows() if self.climate is not None else []
+        intervals = absence_intervals(recorded, settings, now=now, cutoff=history.cutoff)
+        key = (window.key(), history.cutoff_day, tuple(intervals))
+        if key == self._vacation_profile_key:
+            return False
+        failed_at = self._vacation_profile_attempt
+        if failed_at is not None and time.monotonic() - failed_at < _HISTORY_RETRY_S:
+            return False
+        absence: AbsenceSlots | None = None
+        note: str | None = None
+        failed = False
+        if intervals and self._absence_fetcher is not None:
+            loop = asyncio.get_running_loop()
+            try:
+                starts, load, usable = await loop.run_in_executor(
+                    self._history_pool, self._absence_fetcher, intervals
+                )
+                absence = AbsenceSlots(starts, load, usable)
+            except Exception as exc:  # noqa: BLE001 - the fallback profile stands in, retried later
+                failed = True
+                note = f"recorded absences not fetched: {type(exc).__name__}: {exc}"[:300]
+                log.warning("vacation load: %s", note)
+        profile = make_profile(
+            history,
+            absence,
+            intervals,
+            settings,
+            tz=self._tz,
+            interval_seconds=self._interval,
+            recorded=[(lo.isoformat(), hi.isoformat()) for lo, hi in intervals],
+            note=note,
+        )
+        changed = profile != self.vacation_profile
+        self.vacation_profile = profile
+        self._vacation_profile_key = None if failed else key
+        self._vacation_profile_attempt = time.monotonic() if failed else None
+        if changed:
+            log.info(
+                "vacation load profile %s",
+                "unavailable" if profile is None else profile.summary(),
+            )
+            await self._record_event(
+                "vacation_load_profile",
+                {"profile": None if profile is None else profile.summary()},
+            )
+        return changed
+
+    def vacation_load_view(self) -> dict[str, Any] | None:
+        """The latest plan's ``vacation_load`` record (what the forecast of that plan did), plus the
+        profile in hand; ``None`` while the climate shadow or its vacation mode is off."""
+        shadow = self.config.climate_shadow
+        if not (shadow.enabled and shadow.vacation.enabled):
+            return None
+        plan = self.plans[-1] if self.plans else None
+        used = ((plan.snapshot.forecast_meta if plan else None) or {}).get("vacation_load")
+        return {
+            "enabled": self.config.planning.vacation_load.enabled,
+            "plan": used,
+            "profile": None if self.vacation_profile is None else self.vacation_profile.summary(),
+        }
 
     def _terminal_value(self) -> tuple[float | None, str]:
         configured = self.config.planning.terminal_value
@@ -1331,14 +1469,7 @@ class ShadowService:
         step = timedelta(seconds=self._interval)
         starts = tuple(first + i * step for i in range(len(prices)))
         try:
-            forecast = forecast_load(
-                self.history,
-                starts,
-                tz=self._tz,
-                window_days=self.config.planning.forecast_window_days,
-                interval_seconds=self._interval,
-                forecaster=self.config.planning.load_forecaster,
-            )
+            forecast = self.load_forecast(starts, now)
         except (ForecastUnavailableError, ValueError) as exc:
             self.forecast_error = str(exc)
             raise NotReadyError("forecast_unavailable", str(exc)) from exc
@@ -1950,6 +2081,13 @@ class ShadowService:
             )
             if due and retry_ok and await self.refresh_history():
                 self._request_replan("history_refreshed")
+            try:
+                if await self.refresh_vacation_profile():
+                    self._request_replan("vacation_load_profile")
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - a profile problem must never stop the history loop
+                log.exception("vacation load profile refresh failed")
             await self.clock.sleep(60.0)
 
     async def _poll_loop(self) -> None:
@@ -2888,6 +3026,7 @@ class ShadowService:
             "current_intent_active": 1.0 if intent else 0.0,
             "slot_plans": self._current_slot_plans(now),
             "worker_busy": 1.0 if self._worker_busy else 0.0,
+            "vacation_load": self.vacation_load_view(),
             "history_usable_slots": self.history.usable_slots if self.history else None,
             "history_age_s": (now - self.history.fetched_at).total_seconds()
             if self.history
@@ -2950,6 +3089,7 @@ class ShadowService:
             if self.price_curve
             else {"error": self.price_error},
             "history": self.history.summary() if self.history else {"error": self.history_error},
+            "vacation_load": self.vacation_load_view(),
             "forecast_error": self.forecast_error,
             "solver": {
                 "worker_busy": self._worker_busy,

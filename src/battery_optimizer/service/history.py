@@ -320,39 +320,67 @@ class PrometheusHistory:
             return None, 0
         return float(np.mean(values)), len(values)
 
+    def _gross(
+        self, client: httpx.Client, start: datetime, end: datetime
+    ) -> tuple[list[datetime], list[float | None], str, list[str]]:
+        """Gross load per slot of ``[start, end)``: ``(slot starts, kWh or None, basis, notes)``."""
+        notes: list[str] = []
+        grid_starts, grid_kwh = self._slot_energy(client, self._grid, start, end)
+        basis = BASIS_GRID_ONLY
+        gross: list[float | None] = list(grid_kwh)
+        if self._charge and self._discharge:
+            basis = BASIS_GRID_PLUS_BATTERY
+            _, charge = self._slot_energy(client, self._charge, start, end)
+            _, discharge = self._slot_energy(client, self._discharge, start, end)
+            step = timedelta(seconds=self._interval)
+            commissioned = self._commissioned_at
+
+            def slot_gross(
+                slot: datetime, g: float | None, c: float | None, d: float | None
+            ) -> float | None:
+                if commissioned is not None and slot + step <= commissioned:
+                    return g  # the battery could not exchange energy yet
+                return None if g is None or c is None or d is None else g - c + d
+
+            gross = [
+                slot_gross(s, g, c, d)
+                for s, g, c, d in zip(grid_starts, grid_kwh, charge, discharge, strict=True)
+            ]
+            negative = sum(1 for v in gross if v is not None and v < 0)
+            if negative:
+                notes.append(f"{negative} slot(s) with negative reconstructed load excluded")
+                gross = [None if v is not None and v < 0 else v for v in gross]
+        return grid_starts, gross, basis, notes
+
     # -- public --------------------------------------------------------------
+
+    def fetch_intervals(
+        self, intervals: Sequence[tuple[datetime, datetime]]
+    ) -> tuple[tuple[datetime, ...], np.ndarray, np.ndarray]:
+        """Gross load of arbitrary UTC intervals (the recorded vacations' away slots) on the slot
+        grid, the same reconstruction as :meth:`fetch`: ``(starts, load_kwh, usable)``, the
+        intervals concatenated in order (a slot in two of them is kept once)."""
+        starts: list[datetime] = []
+        values: list[float | None] = []
+        seen: set[datetime] = set()
+        with self._client_factory() as client:
+            for lo, hi in intervals:
+                g_starts, gross, _basis, _notes = self._gross(client, lo, hi)
+                for s, v in zip(g_starts, gross, strict=True):
+                    if s in seen:
+                        continue
+                    seen.add(s)
+                    starts.append(s)
+                    values.append(v)
+        load = np.array([np.nan if v is None else v for v in values], dtype=float)
+        return tuple(starts), load, ~np.isnan(load)
 
     def fetch(self, now: datetime, day: date) -> LoadHistory:
         """History for the *window_days* local days strictly before *day*."""
         cutoff, _ = local_day_bounds_utc(day, self._tz)
         window_start, _ = local_day_bounds_utc(day - timedelta(days=self._window_days), self._tz)
-        notes: list[str] = []
         with self._client_factory() as client:
-            grid_starts, grid_kwh = self._slot_energy(client, self._grid, window_start, cutoff)
-            basis = BASIS_GRID_ONLY
-            gross: list[float | None] = list(grid_kwh)
-            if self._charge and self._discharge:
-                basis = BASIS_GRID_PLUS_BATTERY
-                _, charge = self._slot_energy(client, self._charge, window_start, cutoff)
-                _, discharge = self._slot_energy(client, self._discharge, window_start, cutoff)
-                step = timedelta(seconds=self._interval)
-                commissioned = self._commissioned_at
-
-                def slot_gross(
-                    start: datetime, g: float | None, c: float | None, d: float | None
-                ) -> float | None:
-                    if commissioned is not None and start + step <= commissioned:
-                        return g  # the battery could not exchange energy yet
-                    return None if g is None or c is None or d is None else g - c + d
-
-                gross = [
-                    slot_gross(s, g, c, d)
-                    for s, g, c, d in zip(grid_starts, grid_kwh, charge, discharge, strict=True)
-                ]
-                negative = sum(1 for v in gross if v is not None and v < 0)
-                if negative:
-                    notes.append(f"{negative} slot(s) with negative reconstructed load excluded")
-                    gross = [None if v is not None and v < 0 else v for v in gross]
+            grid_starts, gross, basis, notes = self._gross(client, window_start, cutoff)
             mean_price, price_samples = self._mean_price(client, window_start, cutoff)
         load = np.array([np.nan if v is None else v for v in gross], dtype=float)
         usable = ~np.isnan(load)

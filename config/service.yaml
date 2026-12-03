@@ -157,6 +157,20 @@ planning:
   # off, today's plan (discharge bounded by the load alone).  See docs/known-issues.md, "Planned
   # discharge is not delivered".
   discharge_margin_bound: false
+  # Empty-house load profile while the owner is away (docs/components/battery-load-forecast.md,
+  # ADR-0010 amendment 2026-12-03).  Inside a valid vacation window (the climate side's Leave and
+  # Return helpers) the load forecast of the slots from Leave to ready_at - warmup_hours is the
+  # median by hour of day of the recorded absences' away slots (climate_vacations records,
+  # younger than max_age_days, at least min_days of data), else the fallback_quantile of the
+  # trailing history by hour of day.  The warm-up and the days after the Return keep the normal
+  # forecast.  enabled: false is the normal forecast everywhere.
+  vacation_load:
+    enabled: true
+    warmup_hours: 36
+    trim_start_hours: 2
+    min_days: 2
+    max_age_days: 180
+    fallback_quantile: 0.10
   # Read-only thermal state and derate prediction (docs/planning/thermal-derate-aware-planning.md,
   # docs/service.md "Thermal shadow").  off (default): nothing is read, recorded or exposed, today's
   # service byte for byte.  shadow: reads Omnibattery's Temperature Charge Limit entities and the

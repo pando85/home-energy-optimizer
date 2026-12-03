@@ -267,6 +267,27 @@ class ThermalSettings:
 
 
 @dataclass(frozen=True)
+class VacationLoadSettings:
+    """``planning.vacation_load``: the empty-house load profile of a vacation
+    (:mod:`.vacation_load`, ADR-0010 amendment 2026-12-03)."""
+
+    #: Master switch.  Off: the normal forecast everywhere, as before.
+    enabled: bool = True
+    #: The heat pump's warm-up before the Return: slots from ``ready_at - warmup_hours`` on keep
+    #: the normal forecast (the first vacation's plan began its warm-up 33 h before ``ready_at``).
+    warmup_hours: float = 36.0
+    #: Hours after Leave left out of the profile (the house was still being left).
+    trim_start_hours: float = 2.0
+    #: Whole days of recorded away slots needed before the recorded profile is used.
+    min_days: float = 2.0
+    #: A recorded window older than this (end to now) is not used: the always-on load drifts
+    #: (a server added in October raised the empty-house night load by about 150 W).
+    max_age_days: int = 180
+    #: Fallback: this quantile by hour of day of the trailing history.
+    fallback_quantile: float = 0.10
+
+
+@dataclass(frozen=True)
 class PlanningSettings:
     soc_source: str = "simulated"
     interval_seconds: int = 900
@@ -299,6 +320,8 @@ class PlanningSettings:
     #: Read-only thermal state and derate prediction; ``mode: off`` by default.  Observability only
     #: in every mode, so it never joins :meth:`ServiceConfig.config_hash`.
     thermal: ThermalSettings = field(default_factory=ThermalSettings)
+    #: Empty-house load profile while the owner is away (a planning input only inside a window).
+    vacation_load: VacationLoadSettings = field(default_factory=VacationLoadSettings)
 
 
 @dataclass(frozen=True)
@@ -2021,6 +2044,44 @@ def _parse_battery_health(raw: Mapping[str, Any]) -> BatteryHealthSettings:
     )
 
 
+_VACATION_LOAD_KEYS = (
+    "enabled",
+    "warmup_hours",
+    "trim_start_hours",
+    "min_days",
+    "max_age_days",
+    "fallback_quantile",
+)
+
+
+def _parse_vacation_load(raw: Mapping[str, Any]) -> VacationLoadSettings:
+    """Validate ``planning.vacation_load:`` (the empty-house load profile of a vacation)."""
+    name = "planning.vacation_load"
+    unknown = sorted(set(raw) - set(_VACATION_LOAD_KEYS))
+    if unknown:
+        raise ValueError(f"service config: {name} has unknown key(s) {unknown}")
+    d = VacationLoadSettings()
+    fallback_quantile = _positive(
+        raw.get("fallback_quantile", d.fallback_quantile), f"{name}.fallback_quantile"
+    )
+    if fallback_quantile >= 1.0:
+        raise ValueError(f"service config: {name}.fallback_quantile must be below 1")
+    return VacationLoadSettings(
+        enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
+        warmup_hours=_positive(
+            raw.get("warmup_hours", d.warmup_hours), f"{name}.warmup_hours", allow_zero=True
+        ),
+        trim_start_hours=_positive(
+            raw.get("trim_start_hours", d.trim_start_hours),
+            f"{name}.trim_start_hours",
+            allow_zero=True,
+        ),
+        min_days=_positive(raw.get("min_days", d.min_days), f"{name}.min_days"),
+        max_age_days=_int(raw.get("max_age_days", d.max_age_days), f"{name}.max_age_days"),
+        fallback_quantile=fallback_quantile,
+    )
+
+
 _THERMAL_KEYS = (
     "mode",
     "entities",
@@ -2292,6 +2353,7 @@ def load_service_config(
         replan_min_interval_s=_positive(
             replan.get("min_interval_s", 120), "replan.min_interval_s", allow_zero=True
         ),
+        vacation_load=_parse_vacation_load(_section(pl_raw, "vacation_load")),
     )
     if planning.solve_timeout_s >= planning.solve_lead_s:
         raise ValueError(

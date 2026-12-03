@@ -12,7 +12,12 @@ runs it as the causal mode of `day_ahead` and `rolling_horizon`. Owner: this rep
 
 - **In:** the whole-house meter history (channel 1, [data-pipeline](data-pipeline.md)), 28 days.
   Config `planning.load_forecaster: trailing_mean`, `planning.forecast_window_days: 28`.
-- **Out:** kWh per slot over the planning horizon, with `forecast_meta` provenance.
+- **Out:** kWh per slot over the planning horizon, with `forecast_meta` provenance. Inside an owner-set
+  vacation window the away slots carry the [empty-house profile](#vacation-load-profile-2026-12-03) instead
+  (`forecast_meta.vacation_load` says which).
+- **Also in:** the owner's Leave and Return helpers, read as the climate side reads them
+  ([ADR-0010](../adr/0010-vacation-mode.md)), and the `climate_vacations` records. Config
+  `planning.vacation_load` ([configuration](../configuration.md#vacation-load-profile-planningvacation_load)).
 - **Consumers:** [battery-optimizer](battery-optimizer.md) (charge is capped at the import limit minus
   forecast load). Optional input: [hp-consumption-forecast](hp-consumption-forecast.md).
 
@@ -45,6 +50,8 @@ runs it as the causal mode of `day_ahead` and `rolling_horizon`. Owner: this rep
 - **A clock change (summer time starts or ends).** The forecaster averages 28 days of local-time slots, but a
   heat-pump hot-water cycle that stays fixed in UTC moves one local hour. It then sits in the wrong slot for up to 28
   days: seen after 2026-10-25, correcting itself around 2026-11-22, and it will recur at the March 2027 change.
+- **An always-on load changes after the recorded absence** (a server added or removed): the vacation profile
+  then reads the old floor. Seen once already: the empty-house base rose by about 150 W in early October 2026.
 - Boost runs: it smears rare large loads into the same clock slots of other days.
 - C7-F alternating-arm weeks mix arms in one window; the battery is commissioned (gross-load rebuild
   needed); a large new load appears.
@@ -63,6 +70,74 @@ alternating-arm weeks from every evaluation window):
    gap. Otherwise LF-0 stays. Resume triggers 2 and 3 of the plan both fire.
 
 
+## Vacation load profile (2026-12-03)
+
+**Why.** The trailing mean averages occupied days. In an empty house it over-predicts: the first vacation's away
+phase (2026-11-25 to 2026-12-01, [regime log](regime-log.md)) measured 12.1 kWh a day of gross load
+(grid - charge + discharge) against a forecast of 18.5 (+6.4 kWh a day, +53 %; per-slot MAE 353 W, bias +268 W).
+Measured over the 19 occupied days before it (gross 19.5 kWh a day), the load splits as follows (the branch
+meter, channel 2, is the heat pump's circuit):
+
+| kWh a day | Occupied (11-05 to 11-24) | Empty (away days) |
+|---|---|---|
+| Gross | 19.5 | 12.2 |
+| Heat-pump branch (channel 2) | 6.2 | 2.0 (standby and hot water) |
+| Rest (servers and standing loads, people, appliances) | 13.3 | 10.2 |
+
+The always-on floor is about 420 W: 78 % of the occupied rest. By hour the rest is 450 W against 422 W at night
+(01 to 06), 542 against 445 W by day (09 to 18) and 532 against 382 W in the evening (19 to 23). The seven
+earlier whole-house absences (before the battery) read 5.9 to 7.8 kWh a day for the rest: the floor rose by
+about 4 kWh a day (150 W at night) in early October 2026, so only recent absences describe the house now.
+
+**What.** While a valid vacation window is on (Leave to Return from the same helpers and read as the
+climate side reads them, a rejected window does not count; the last window is held while the helpers are
+unavailable) the forecast of every slot that starts in `[Leave, ready_at - warmup_hours)` (the *away phase*,
+`warmup_hours` 36) is the empty-house profile. From there to the Return the heat pump warms the house up and the
+normal forecast runs (its heat-pump part is the trailing history, as always); slots after the Return are the normal
+forecast. The battery planner does not read the climate plan: only the owner's window (ADR-0006 boundary).
+
+- **Profile.** The median by local hour of day of the whole-house gross load (kWh per slot) over the away slots
+  `[start + 2 h, min(ready_at, end) - warmup_hours)` of the recorded windows (`climate_vacations`, including the
+  elapsed part of the window under way, at most `max_age_days` 180 old), when at least `min_days` (2) of usable
+  slots exist and every hour has 4. The median ignores the few hot-water runs of an empty week. Fetched from
+  Prometheus with the history's own reconstruction, once per local day, only while an away phase is inside the
+  planning horizon.
+- **Fallback** (the first vacation, the first two days of a window, a failed fetch, data older than
+  `max_age_days`): the 10th percentile by local hour of the trailing 28-day history, the occupied house's floor.
+  On the four past absences with the heating off (the regime of vacation mode; the three before the battery
+  and the first vacation) it was within -1.6 to +1.2 kWh a day of the measured away mean, where the trailing mean
+  was 3.7 to 9.9 kWh a day high. The four with the heating left on are not that regime.
+- **Record.** `forecast_meta.vacation_load` of every plan inside a window: `used`, `slots` replaced, `away_until`,
+  the `profile` (`source` `recorded` or `fallback_quantile`, `slots`, `days`, `daily_kwh`, `windows`, notes) and a
+  `reason` when unused (`disabled`, `no_profile`, `no_slot_in_away_phase`). `/status` carries `vacation_load`
+  (the latest plan's record and the profile in hand), an event `vacation_load_profile` is recorded when the profile
+  changes, and the gauges `battery_optimizer_vacation_load_profile{source}` (1 for the one the latest plan used,
+  `none` for the normal forecast), `..._vacation_load_slots` and `..._vacation_load_profile_daily_kwh{source}`
+  say the same. The load-forecast KPIs above score these plans like any other.
+
+**Offline check** (`hack/vacation_load_profile.py`, what the planner would have forecast on each day of the first
+vacation: the fallback on days 1 to 3, the recorded profile of the elapsed away days from day 4):
+
+| Away phase, 6.3 days | Actual | Before (trailing mean) | After (profile) |
+|---|---|---|---|
+| kWh a day | 12.1 | 18.5 | 10.7 |
+| MAE per slot | | 353 W | 117 W |
+| Bias per slot (forecast - actual) | | +268 W | -58 W |
+
+The first three days on the fallback alone: bias -78 to -86 W, MAE 103 to 155 W; the recorded profile on days 4 to 6:
+bias -22 to -17 W (in sample: the profile is built from days of the same window). The warm-up days are unchanged
+(12-01: actual 19.7 against 18.0 kWh forecast, 12-02: 23.5 against 18.0): the normal forecast does not see the
+heat the warm-up needs. A day-ahead battery replay of the eight local days (`--replay`: the benchmark's
+`policy_day_ahead`, one MILP per day, SOC rolled forward, measured load and realised PVPC price, the plan differs
+only through the forecast): grid import 120.9 to 121.9 kWh, charge 21.4 to 26.3 kWh, discharge 16.8 to 20.8 kWh,
+meter cost 26.85 to 26.28 EUR (-2.1 %). A sanity check, not a gate: the live planner replans every slot.
+
+**Not done.** (1) After the Return the 28-day window still holds the empty days (up to 28 days, about 2 kWh a day
+under-forecast after a week away); leaving them out needs a guard for a window with too little left. (2) The
+warm-up's heat is under-forecast; the climate plan's predicted electricity per slot would be the source, and it is
+not exported. (3) The profile is refreshed once per local day: a vacation set mid-day plans on the fallback or
+the older records until the next tick (at most a minute) and on the day's history until midnight.
+
 ## KPIs
 
 Observability only (no calibration changes). The plan's `load_kwh` is the forecast of the day-ahead plan
@@ -76,6 +151,7 @@ below use `plan="day_ahead"` or `"final"`; metrics are prefixed `battery_optimiz
 | Bias, actual minus forecast | `increase(load_actual_kwh_total{plan}[1d]) - increase(load_forecast_kwh_total{plan}[1d])`; offline `bias_kwh_per_slot` |
 | Daily energy error % | `100 * (increase(load_forecast_kwh_total{plan}[1d]) / increase(load_actual_kwh_total{plan}[1d]) - 1)`; offline `daily[].error_pct` (complete local days only in `mean_abs_daily_error_pct`) |
 | Forecast vs actual power | `slot_load_forecast_watts{plan}` against the measured house load |
+| Vacation profile in use | `battery_optimizer_vacation_load_profile{source}`, `..._vacation_load_slots`, `..._vacation_load_profile_daily_kwh`; the error KPIs above over the away phase (`hack/vacation_load_profile.py` offline) |
 
 Offline, per slot and over a window: `uv run python hack/day_ahead_kpis.py --from <day> --to <day>`; compare the
 two plans over the same window.
@@ -118,7 +194,7 @@ nearly identical.
 
 ## Status
 
-**stale** (2026-11-03; 2026-11-18: the climate optimizer took over space heating, so the heat-pump load shape changes and the 28-day window mixes the legacy and the optimizer's regime until 2026-12-16, [regime log](regime-log.md); recheck the evening and morning slots then): the battery is commissioned, so the forecast now learns from reconstructed gross load
+**stale** (2026-12-03: the vacation load profile is added, LF-0 outside a vacation window is unchanged and not recalibrated; 2026-11-03; 2026-11-18: the climate optimizer took over space heating, so the heat-pump load shape changes and the 28-day window mixes the legacy and the optimizer's regime until 2026-12-16, [regime log](regime-log.md); recheck the evening and morning slots then): the battery is commissioned, so the forecast now learns from reconstructed gross load
 (grid − charge + discharge after `battery.commissioned_at`, the grid counter alone before). The battery is live
 since 2026-11-03 23:45 (regime log), so the reconstruction now carries real charge and discharge; the load
 shape is unchanged. Recalibrate once the [data-pipeline](data-pipeline.md) reconstruction passes its
