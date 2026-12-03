@@ -41,6 +41,7 @@ MPC_CONFIG_VERSION = 1
 MODEL_KINDS = ("b2d", "c2")
 WEATHER_MODES = ("perfect", "persistence")
 REESTIMABLE = ("ua", "q0", "g_s")
+VALVE_SETPOINTS = ("schedule", "measured")
 
 
 class MpcConfigError(ClimateConfigError):
@@ -93,9 +94,14 @@ _COMFORT_REQUIRED: Spec = section(
 #: Optional per-room schedule (the controller's ``comfort_floor_<room>`` and
 #: ``comfort_day_minimum_<room>`` helpers).  Absent, a room has ``floor_c``, and ``day_min_c`` for
 #: the day room (``floor_c`` for the others), exactly the single schedule of config version 1.
-_COMFORT_OPTIONAL: dict[str, Spec] = {
-    "floor_c_by_room": _room_map(num(10.0, 25.0)),
-    "day_min_c_by_room": _room_map(num(15.0, 28.0)),
+#: ``valve_setpoints`` names the thermostat setpoints the valve cap of the plan reads: ``schedule``
+#: (absent: the comfort-controller design's assumption, each room's minimum plus
+#: ``setpoint_margin_k`` with the optimum start) or ``measured`` (each room's last measured setpoint
+#: before the decision, held over the horizon: the thermostats are manual, ADR-0009 decision 4).
+_COMFORT_OPTIONAL: dict[str, tuple[Spec, Any]] = {
+    "floor_c_by_room": (_room_map(num(10.0, 25.0)), Section({})),
+    "day_min_c_by_room": (_room_map(num(15.0, 28.0)), Section({})),
+    "valve_setpoints": (text(*VALVE_SETPOINTS), "schedule"),
 }
 
 
@@ -104,8 +110,8 @@ def _comfort(raw: Any, path: str) -> Section:
         raise _fail(path, "expected a mapping")
     base = _COMFORT_REQUIRED({k: v for k, v in raw.items() if k not in _COMFORT_OPTIONAL}, path)
     optional = {
-        k: spec(raw[k], f"{path}.{k}") if k in raw else Section({})
-        for k, spec in _COMFORT_OPTIONAL.items()
+        k: spec(raw[k], f"{path}.{k}") if k in raw else default
+        for k, (spec, default) in _COMFORT_OPTIONAL.items()
     }
     return Section({**base, **optional})
 

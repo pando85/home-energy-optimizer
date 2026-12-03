@@ -98,6 +98,16 @@ def test_the_per_room_comfort_maps_are_optional_and_default_to_empty():
     assert dict(c.floor_c_by_room) == {} and dict(c.day_min_c_by_room) == {}
 
 
+def test_valve_setpoints_default_to_the_schedule_and_ship_measured(tmp_path):
+    assert load_mpc_config(SHIPPED).comfort.valve_setpoints == "measured"
+    raw = _raw()
+    raw["comfort"].pop("valve_setpoints")
+    assert load_mpc_config(_write(tmp_path, raw)).comfort.valve_setpoints == "schedule"
+    raw["comfort"]["valve_setpoints"] = "written"
+    with pytest.raises(MpcConfigError, match="comfort.valve_setpoints"):
+        load_mpc_config(_write(tmp_path, raw))
+
+
 def test_the_per_room_comfort_maps_load(tmp_path):
     raw = _raw()
     raw["comfort"]["floor_c_by_room"] = {"bedroom": 20.0, "office_t": 22.0}

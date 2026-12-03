@@ -28,6 +28,12 @@ comfort:
   penalty_kwh_per_kh: 20.0
   # Thermostat setpoints the plan assumes for the valve cap: minimum + margin (design section 3).
   setpoint_margin_k: 0.5
+  # Setpoints the valve cap of the plan reads: "measured" holds each room's last measured setpoint
+  # (the thermostats are manual since ADR-0009, nobody writes the design's schedule; the heat law
+  # was fitted and is scored with the measured ones); "schedule" is the minimum + margin above.
+  # First vacation follow-up (2026-12): with "schedule" the plans under-predicted the delivered heat
+  # by about 1.7x (docs/components/climate-mpc.md).
+  valve_setpoints: measured
 
 # --- optimum start (design section 6) -------------------------------------------------------------
 # The hall/kitchen day setpoint (day_min_c + setpoint_margin_k) is written at the window start minus

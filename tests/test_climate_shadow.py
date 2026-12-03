@@ -36,6 +36,9 @@ from battery_optimizer.service.climate_shadow import (
 from battery_optimizer.service.config import ClimateShadowSettings
 from battery_optimizer.service.sink import ShadowSink, iter_records
 
+# the design's setpoint schedule (the committed config reads the measured setpoints instead)
+SCHEDULE = mpc_config.override(MPC, ("comfort", "valve_setpoints"), "schedule")
+
 TZ = ZoneInfo("Europe/Madrid")
 # Monday 2026-11-16, local midnight is 23:00 UTC the day before
 DAY = date(2026, 11, 16)
@@ -395,13 +398,34 @@ def test_without_away_the_day_room_gets_its_optimum_start_setpoint():
     t0 = MIDNIGHT  # Monday 00:00: the 12:00 window, leads of hours before it
     d = live_data(t0)
     rec = shadow.decide(
-        sp, model_rec(sp), d, MPC, t0, shadow.LiveInputs(regime="legacy"), settings=SETTINGS
+        sp, model_rec(sp), d, SCHEDULE, t0, shadow.LiveInputs(regime="legacy"), settings=SETTINGS
     )
     hall = list(sp.prior.rooms).index("hall_kitchen")
     day_sp = MPC.comfort.day_min_c + MPC.comfort.setpoint_margin_k
     row = rec["inputs"]["setpoints"][hall]
     assert row[47] == day_sp and row[-1] < day_sp  # 11:45 in the early start; 23:45 not
     assert rec["midnight"] is True
+    assert rec["inputs"]["valve_setpoints"] == {"source": "schedule", "fallback_rooms": []}
+
+
+def test_the_plan_reads_the_measured_thermostat_setpoints_by_default():
+    """The committed config: the valve cap reads each room's last measured setpoint (22 degC in
+    the fake house), held over the horizon, not the design's schedule (first vacation follow-up)."""
+    assert MPC.comfort.valve_setpoints == "measured"
+    sp = prior()
+    t0 = MIDNIGHT
+    rec = shadow.decide(
+        sp,
+        model_rec(sp),
+        live_data(t0),
+        MPC,
+        t0,
+        shadow.LiveInputs(regime="comfort"),
+        settings=SETTINGS,
+    )
+    assert rec["inputs"]["valve_setpoints"] == {"source": "measured", "fallback_rooms": []}
+    assert all(v == 22.0 for row in rec["inputs"]["setpoints"] for v in row)
+    assert rec["status"] == "planned"
 
 
 # ---------------------------------------------------------------------------
@@ -561,16 +585,18 @@ def test_helper_values_reach_the_plan_inputs_and_are_recorded():
     t0 = AT
     d = live_data(t0)
     legacy = shadow.LiveInputs(regime="legacy")
-    base = shadow.decide(sp, model_rec(sp), d, MPC, t0, legacy, settings=SETTINGS)
+    base = shadow.decide(sp, model_rec(sp), d, SCHEDULE, t0, legacy, settings=SETTINGS)
     rooms = list(sp.prior.rooms)
     off = rooms.index("office_t")
     assert base["inputs"]["comfort"]["from_helpers"] == {}
     assert base["inputs"]["comfort"]["floor_c"] == [21.0, 21.0, 21.0]
     # no helper at all, or an empty read, is exactly the config
-    nothing = shadow.decide(sp, model_rec(sp), d, MPC, t0, legacy, settings=SETTINGS, comfort={})
+    nothing = shadow.decide(
+        sp, model_rec(sp), d, SCHEDULE, t0, legacy, settings=SETTINGS, comfort={}
+    )
     assert nothing["inputs"] == base["inputs"]
     live = {"floor": {"office_t": 22.0}, "day_min": {"bedroom": 22.5}}
-    rec = shadow.decide(sp, model_rec(sp), d, MPC, t0, legacy, settings=SETTINGS, comfort=live)
+    rec = shadow.decide(sp, model_rec(sp), d, SCHEDULE, t0, legacy, settings=SETTINGS, comfort=live)
     c = rec["inputs"]["comfort"]
     assert c["rooms"] == rooms and c["floor_c"][off] == 22.0
     assert c["day_min_c"][rooms.index("bedroom")] == 22.5
@@ -578,7 +604,14 @@ def test_helper_values_reach_the_plan_inputs_and_are_recorded():
     # the floor setpoint of office_t is 22.0 + margin at every slot; away uses the helper floors
     assert set(rec["inputs"]["setpoints"][off]) == {22.5}
     away = shadow.decide(
-        sp, model_rec(sp), d, MPC, t0, replace(legacy, away=True), settings=SETTINGS, comfort=live
+        sp,
+        model_rec(sp),
+        d,
+        SCHEDULE,
+        t0,
+        replace(legacy, away=True),
+        settings=SETTINGS,
+        comfort=live,
     )
     for i, row in enumerate(away["inputs"]["setpoints"]):
         assert set(row) == ({22.5} if i == off else {21.5})
@@ -681,9 +714,10 @@ def test_the_window_moves_the_comfort_minimum():
     assert (moved[0] == lv.day[0]).tolist() == [False, True, True, True, False, False]
 
 
-def _decide(t0, comfort=None, cfg=MPC):
+def _decide(t0, comfort=None, cfg=None):
     sp = prior()
     legacy = shadow.LiveInputs(regime="legacy")
+    cfg = SCHEDULE if cfg is None else cfg
     return shadow.decide(
         sp, model_rec(sp), live_data(t0), cfg, t0, legacy, settings=SETTINGS, comfort=comfort
     )
@@ -693,7 +727,7 @@ def test_the_optimum_start_follows_the_helper_window_start():
     base = _decide(MIDNIGHT)
     helped = _decide(MIDNIGHT, {"window": {"start_weekday": 8.0}})
     # the helper start is exactly a config start of 08:00
-    cfg8 = mpc_config.override(MPC, ("comfort", "day_start_weekday_hour"), 8)
+    cfg8 = mpc_config.override(SCHEDULE, ("comfort", "day_start_weekday_hour"), 8)
     assert helped["inputs"]["setpoints"] == _decide(MIDNIGHT, None, cfg8)["inputs"]["setpoints"]
     assert helped["inputs"]["setpoints"] != base["inputs"]["setpoints"]
     sp = prior()
@@ -1074,3 +1108,27 @@ def test_resume_and_gates_keep_one_lineage(tmp_path):
         job.scores, [], prior_id=job.prior.prior_id, mpc_config_sha256=MPC.sha256
     )
     assert sum(report["lineages"].values()) == 2 and len(report["lineages"]) == 2
+
+
+def test_a_new_mpc_config_keeps_the_last_refit_of_the_same_prior(tmp_path):
+    """A new lineage (MPC config change) resumes the prior's last refit instead of refitting at
+    once, which could read a vacation the weekly refit is paused for; another prior's is never
+    taken, and a refit of this lineage wins."""
+    sink = ShadowSink(tmp_path)
+    job = make_job(tmp_path, FakeSamples(MIDNIGHT - timedelta(days=12), MIDNIGHT))
+    at = MIDNIGHT - timedelta(days=3)
+
+    def model(prior_id, sha, valid_from, h):
+        return {"kind": "climate_model", "prior_id": prior_id, "mpc_config_sha256": sha,
+                "valid_from": valid_from, "params": {}, "model_hash": h}  # fmt: skip
+
+    sink.append_climate("climate_models", at, model(job.prior.prior_id, "old", "2026-11-12", "a"))
+    sink.append_climate("climate_models", at, model("0123456789ab", "old", "2026-11-14", "b"))
+    job.load(MIDNIGHT)
+    assert job.model is not None and job.model["model_hash"] == "a"
+    sink.append_climate(
+        "climate_models", at, model(job.prior.prior_id, MPC.sha256, "2026-11-10", "c")
+    )
+    again = make_job(tmp_path, FakeSamples(MIDNIGHT - timedelta(days=12), MIDNIGHT))
+    again.load(MIDNIGHT)
+    assert again.model["model_hash"] == "c"

@@ -13,10 +13,12 @@ from climate_fakes import build, grid, make_table
 from battery_optimizer.climate import b2d, mpc_replay, plant
 from battery_optimizer.climate.cop import COP_MODEL_VERSION, CopModel
 from battery_optimizer.climate.mpc import PlanSettings
-from battery_optimizer.climate.mpc_config import load_mpc_config
+from battery_optimizer.climate.mpc_config import load_mpc_config, override
 from battery_optimizer.climate.mpc_model import HeatLaw
 
-CFG = load_mpc_config(Path(__file__).resolve().parents[1] / "config/climate-mpc.yaml")
+SHIPPED = load_mpc_config(Path(__file__).resolve().parents[1] / "config/climate-mpc.yaml")
+# the schedule tests read the design's setpoints; the measured ones have their own tests below
+CFG = override(SHIPPED, ("comfort", "valve_setpoints"), "schedule")
 ROOMS = ("bedroom", "hall_kitchen", "office_t")
 PARAMS = {"ua": 0.1, "c_a": 2.0, "c_s": 12.0, "k": 2.0, "q0": 0.3, "g_s": 0.8}
 PARAMS.update({f"g{i}": 0.05 * (i % 3) for i in range(8)})
@@ -374,3 +376,40 @@ def test_material_difference_rules():
     assert out["material"]["schedule_share"] == pytest.approx(1 / 3)
     assert out["material"]["either_share"] == pytest.approx(2 / 3)
     assert out["plan_over_legacy_kwh"] == pytest.approx(33 / 30)
+
+
+def test_measured_valve_setpoints_hold_the_last_reading_before_the_decision():
+    """``comfort.valve_setpoints: measured``: the valve cap reads each room's last measured
+    setpoint before t0, held over the horizon, and never a later reading (causal)."""
+    assert SHIPPED.comfort.valve_setpoints == "measured"
+    d = _data(t_out_level=5.0)
+    t0 = 2 * 96
+    setp = {r: np.full(d.n, 24.0) for r in ROOMS}
+    setp["office_t"][t0 - 3 :] = 26.0  # changed 45 min before the decision
+    setp["bedroom"][t0:] = 19.0  # changes at the decision: not seen
+    ctx = replace(_context(replace(d, room_setpoint={**d.room_setpoint, **setp}), "perfect"))
+    ctx = replace(ctx, cfg=_perfect(SHIPPED))
+    inp = mpc_replay.decision_inputs(ctx, t0)
+    sp = inp["ex"].setpoints
+    assert inp["valve_setpoints"] == {"source": "measured", "fallback_rooms": []}
+    bed, hall, off = (ROOMS.index(r) for r in ("bedroom", "hall_kitchen", "office_t"))
+    assert (sp[bed] == 24.0).all() and (sp[hall] == 24.0).all() and (sp[off] == 26.0).all()
+    # the minimum is the schedule's either way; only the valve input changes
+    ref = mpc_replay.decision_inputs(replace(ctx, cfg=_perfect(CFG)), t0)
+    assert np.array_equal(inp["minimum"], ref["minimum"])
+    assert ref["valve_setpoints"] == {"source": "schedule", "fallback_rooms": []}
+
+
+def test_a_room_without_a_recent_setpoint_falls_back_to_the_schedule():
+    d = _data(t_out_level=5.0)
+    t0 = 2 * 96
+    setp = {r: np.full(d.n, 24.0) for r in ROOMS}
+    lookback = mpc_replay.SETPOINT_LOOKBACK_SLOTS
+    setp["office_t"][t0 - lookback :] = np.nan  # nothing in the last day
+    ctx = replace(_context(replace(d, room_setpoint={**d.room_setpoint, **setp}), "perfect"))
+    measured = mpc_replay.decision_inputs(replace(ctx, cfg=_perfect(SHIPPED)), t0)
+    schedule = mpc_replay.decision_inputs(replace(ctx, cfg=_perfect(CFG)), t0)
+    off = ROOMS.index("office_t")
+    assert measured["valve_setpoints"]["fallback_rooms"] == ["office_t"]
+    assert np.array_equal(measured["ex"].setpoints[off], schedule["ex"].setpoints[off])
+    assert (measured["ex"].setpoints[ROOMS.index("bedroom")] == 24.0).all()

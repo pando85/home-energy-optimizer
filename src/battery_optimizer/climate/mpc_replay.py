@@ -29,7 +29,9 @@ Inputs at a decision ``t0`` (slot index) are causal, except what is declared:
 
 The setpoints the valve cap reads follow design section 3 and the optimum start of section 6: the
 day room's day setpoint from the window start minus the lead of the outdoor band
-(``optimum_start``), the floor setpoint elsewhere.  The comfort minimum of a slot is the one in
+(``optimum_start``), the floor setpoint elsewhere; with ``comfort.valve_setpoints: measured`` they
+are each room's last measured setpoint before ``t0``, held (the thermostats are manual: nothing
+writes them, ADR-0009 decision 4).  The comfort minimum of a slot is the one in
 force at the **end** of the slot, because the MILP compares it with the end-of-slot state.
 
 Reported (all private figures; the data dir only):
@@ -328,12 +330,40 @@ def schedule_setpoints(ctx: Context, t0: int, hi: int, rooms: Sequence[str]) -> 
     return out
 
 
+#: How far back a measured thermostat setpoint is still held over the horizon (``measured`` valve
+#: setpoints); a room without a reading in this window falls back to the schedule's setpoint.
+SETPOINT_LOOKBACK_SLOTS = SLOTS_PER_DAY
+
+
+def held_setpoints(
+    d: ClimateData, t0: int, rooms: Sequence[str], schedule: np.ndarray
+) -> tuple[np.ndarray, list[str]]:
+    """``(setpoints, fallback rooms)``: each room's last measured setpoint in the
+    :data:`SETPOINT_LOOKBACK_SLOTS` before *t0*, held over the horizon of *schedule*
+    (``(rooms, h)``); a room without one keeps its schedule row and is listed.  Causal: reads slots
+    before *t0* only."""
+    out = np.array(schedule, dtype=float, copy=True)
+    fallback: list[str] = []
+    lo = max(0, t0 - SETPOINT_LOOKBACK_SLOTS)
+    for i, room in enumerate(rooms):
+        seen = d.room_setpoint[room][lo:t0]
+        known = np.flatnonzero(np.isfinite(seen))
+        if known.size:
+            out[i, :] = float(seen[known[-1]])
+        else:
+            fallback.append(room)
+    return out, fallback
+
+
 def decision_inputs(ctx: Context, t0: int) -> dict[str, Any] | None:
     """The inputs of the decision at slot *t0*, or ``None`` with no state (no observer estimate, or
     one younger than ``ctx.min_age``) or no weather.
 
     Reads the arrays before *t0* only, plus the declared foresight (weather in ``perfect`` mode,
-    the DHW mask, sun and calendar) over the horizon."""
+    the DHW mask, sun and calendar) over the horizon.  The valve cap reads the schedule's
+    setpoints (:func:`schedule_setpoints`) or, with ``comfort.valve_setpoints: measured``, the
+    measured ones held from before *t0* (:func:`held_setpoints`); ``valve_setpoints`` says which
+    and the rooms that fell back to the schedule."""
     d, cfg, h = ctx.d, ctx.cfg, ctx.horizon
     hi = t0 + h
     if hi > d.n:
@@ -356,12 +386,17 @@ def decision_inputs(ctx: Context, t0: int) -> dict[str, Any] | None:
         cfg,
         comfort_levels(model.rooms, cfg, ctx.comfort_override),
     )  # slot-end time: compared with the end-of-slot state
+    setpoints = schedule_setpoints(ctx, t0, hi, model.rooms)
+    source = str(cfg.comfort.valve_setpoints)
+    fallback: list[str] = []
+    if source == "measured":
+        setpoints, fallback = held_setpoints(d, t0, model.rooms, setpoints)
     ex = Exogenous(
         t_out=np.asarray(t_out, float),
         solar=d.solar[t0:hi],
         diurnal=ctx.diurnal[t0:hi],
         local_hour=d.local_hour[t0:hi].astype(np.int64),
-        setpoints=schedule_setpoints(ctx, t0, hi, model.rooms),
+        setpoints=setpoints,
     )
     prev_on, run = _run_in_progress(ctx.space_heat, d.dhw, t0)
     return {
@@ -372,6 +407,7 @@ def decision_inputs(ctx: Context, t0: int) -> dict[str, Any] | None:
         "dhw": np.asarray(d.dhw[t0:hi], bool),
         "prev_on": prev_on,
         "prev_run_slots": run,
+        "valve_setpoints": {"source": source, "fallback_rooms": fallback},
     }
 
 

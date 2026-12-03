@@ -808,7 +808,9 @@ preregistered windows, because each verdict is about the model as it ran. A new 
 [thermal-model](components/thermal-model.md#invalidated-when) fires that changes the model's inputs
 themselves: the outdoor source or the heat measurement, the comfort rooms or their thermostats. A change of
 the schedule, the water curve or the machine limits is an edit of the MPC config (a new config hash in every
-decision), not a refit; both start a new lineage, which the gates evaluate apart. Changing the room set,
+decision), not a refit; both start a new lineage, which the gates evaluate apart. A new MPC config lineage
+resumes the same prior's last weekly refit (the refit does not depend on the MPC config), so the change does not
+force a refit on a window the vacation pause covers. Changing the room set,
 a threshold or a window is a preregistration amendment, allowed only before go-live.
 
 ### Climate plan export

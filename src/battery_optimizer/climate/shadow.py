@@ -882,6 +882,7 @@ def decide(
             "prev_on": bool(inp["prev_on"]),
             "prev_run_slots": int(min(inp["prev_run_slots"], 10**6)),
             "setpoints": [_round(row, 2) for row in inp["ex"].setpoints],
+            "valve_setpoints": inp["valve_setpoints"],
         }
     )
     plan_rec = mpc_replay.run_decision(ctx, t0, accuracy=False, per_slot=True, inp=inp)

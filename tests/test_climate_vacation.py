@@ -28,6 +28,7 @@ from test_climate_actuator import ENTS, OWNER, ROOMS, FakeHA, ctx, make_plan
 from test_climate_actuator import world as actuator_world
 
 from battery_optimizer.climate import plan_export, shadow, vacation
+from battery_optimizer.climate.mpc_config import override
 from battery_optimizer.climate.vacation import VacationRead, VacationSettings, VacationWindow
 from battery_optimizer.service.climate_actuator import HEAT_OFF, HEAT_ON, ClimateActuator
 from battery_optimizer.service.climate_shadow import ClimateShadowJob
@@ -289,6 +290,7 @@ def _decide(
     settings=SETTINGS,
     comfort=None,
     vs: VacationSettings = VS,
+    cfg=MPC,
 ):
     sp = prior()
     start = t0 - timedelta(days=4)
@@ -306,7 +308,7 @@ def _decide(
         vacation=read,
     )
     return shadow.decide(
-        sp, mrec, d, MPC, t0, inputs, settings=settings, comfort=comfort, vacation_settings=vs
+        sp, mrec, d, cfg, t0, inputs, settings=settings, comfort=comfort, vacation_settings=vs
     )
 
 
@@ -361,6 +363,9 @@ def test_near_the_return_the_horizon_and_the_record_cover_it():
 T12 = MIDNIGHT + timedelta(hours=12)
 RETURN = T12 + timedelta(hours=10)  # 22:00 local
 HALL = {"day_min": {"hall_kitchen": 22.3}}  # reachable in the synthetic house (max heat: 22.5)
+# the fake thermostats sit at 22 degC, which would shut the hall valve below 22.3: these return
+# tests keep the valves open through the design's raised setpoint (the schedule valve input)
+OPEN = override(MPC, ("comfort", "valve_setpoints"), "schedule")
 
 
 def _hall(rec) -> np.ndarray:
@@ -375,12 +380,12 @@ def _slot_of(t0: datetime, at: datetime) -> int:
 
 def test_a_return_at_the_end_of_the_day_window_still_needs_the_day_comfort():
     read = window(T12 - timedelta(days=3), RETURN, T12)
-    rec = _decide(read, comfort=HALL, t0=T12)
+    rec = _decide(read, comfort=HALL, t0=T12, cfg=OPEN)
     v = rec["inputs"]["vacation"]
     assert v["return_minimum_c"] == {"bedroom": 21.0, "hall_kitchen": 22.3, "office_t": 21.0}
     # a Return later in the evening is only the floor
     late = window(T12 - timedelta(days=3), RETURN + timedelta(hours=1), T12)
-    floor_only = _decide(late, comfort=HALL, t0=T12)
+    floor_only = _decide(late, comfort=HALL, t0=T12, cfg=OPEN)
     low = floor_only["inputs"]["vacation"]["return_minimum_c"]
     assert low == {"bedroom": 21.0, "hall_kitchen": 21.0, "office_t": 21.0}
     # the plan holds the hall at the return comfort from ready_at to the Return (a heat pump that
@@ -400,7 +405,7 @@ def test_the_return_penalty_factor_makes_a_cheap_shortfall_not_optimal():
     short = {}
     for factor in (1.0, 10.0):
         vs = replace(VS, return_penalty_factor=factor)
-        rec = _decide(read, comfort=HALL, t0=T12, settings=cheap, vs=vs)
+        rec = _decide(read, comfort=HALL, t0=T12, settings=cheap, vs=vs, cfg=OPEN)
         assert rec["plan"]["status"] in ("optimal", "gap", "time_limit")
         short[factor] = 22.3 - _hall(rec)[ready]
     assert short[1.0] > 0.5

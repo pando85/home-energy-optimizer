@@ -270,9 +270,13 @@ class ClimateShadowJob:
         """Resume from the store: the current model, the scoring queue and the gate records."""
         since = datetime.combine(RECORDS_SINCE, datetime.min.time(), tzinfo=UTC)
         until = now + timedelta(days=1)
-        models = [
-            m for m in iter_records(self.data_dir, "climate_models", since, until) if self._own(m)
-        ]
+        every = list(iter_records(self.data_dir, "climate_models", since, until))
+        models = [m for m in every if self._own(m)]
+        if not models:
+            # a new MPC config (a new lineage) keeps the prior's last refit: its parameters do not
+            # depend on the MPC config, and refitting at once could read a vacation the weekly
+            # refit is paused for (ADR-0010); the next refit follows the usual schedule
+            models = [m for m in every if m.get("prior_id") == self.prior.prior_id]
         self.model = max(models, key=lambda m: m["valid_from"]) if models else None
         if self.model is not None and self.model.get("written_at"):
             self.refit_at = datetime.fromisoformat(self.model["written_at"])

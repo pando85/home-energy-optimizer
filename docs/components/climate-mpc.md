@@ -47,6 +47,13 @@ switches it live). Owner: this repository (`climate/mpc*.py`, `b2d.py`,
   counts back from the effective start). The decision records the hours used as `inputs.comfort.window_h` and the
   fields that came from helpers under `from_helpers.window`. Helper values are inputs, never part of the
   configuration: the MPC config hash does not change. Read-only; the actuator allowlist is not touched.
+- **Valve input** (`comfort.valve_setpoints`, committed `measured` since the first vacation follow-up of 2026-12-03):
+  the valve cap of the plan reads each comfort room's last measured thermostat setpoint before the decision (within
+  24 h), held over the horizon, because nobody writes the setpoints (they are manual, ADR-0009 decision 4); a room
+  without a reading keeps the schedule's setpoint and is listed in `inputs.valve_setpoints.fallback_rooms`. `schedule`
+  (the default when the key is absent) is the design's minimum + margin with the optimum start. The comfort minimums
+  are the schedule either way. The heat law was fitted with, and the gate's heat criterion is scored with, the
+  measured setpoints, so `measured` makes the plan consistent with both.
 - **Model interface** (`climate/mpc_model.py`, `MpcModel`): `dynamics()`, `drive()`, `room_outputs()`, `heat_table()`, `valves()`, `simulate()`, `capacities`. Implementations: `b2d` (default) and `c2`.
 - **In:** climate feature set, [outdoor-temperature](outdoor-temperature.md), [cop-model](cop-model.md),
   comfort rooms and offsets as in [thermal-model](thermal-model.md); setpoints from design sections 3
@@ -84,7 +91,8 @@ switches it live). Owner: this repository (`climate/mpc*.py`, `b2d.py`,
 ## Assumptions
 
 - **Planned kWh and comfort are model predictions of plans never executed**; each day starts from the
-  legacy-run house; no model is accepted. Valves follow the setpoints the controller writes; a room is
+  legacy-run house; no model is accepted. Valves follow the measured thermostat setpoints held from the decision
+  (`valve_setpoints: measured`; before 2026-12-03 the design's schedule, which nobody writes); a room is
   the comfort-room mean plus its hourly offset (office A not modelled); `phi` 0.3 is a placeholder.
 - `perfect` weather is declared foresight and the observer reads it too (fused station series in long
   gaps); `persistence` holds the last valid reading; the DHW mask is known. Beyond about 12 h
@@ -134,12 +142,39 @@ pauses while one is in its window, and the gate must leave those days out (a dec
 keeps `q0` and the diurnal gain of an occupied house in v1, so it predicts the empty house warm and the warm-up late:
 the first vacation's predicted against measured cooling and warm-up is its first test.
 
+**First vacation follow-up (2026-12-03, [ADR-0010](../adr/0010-vacation-mode.md#data-from-the-first-vacation)).**
+The plans under-predicted the delivered heat by about 1.7x. Cause: the valve input, not the heat law. The
+thermostats sat at 25/27/24 degC (bedroom/hall-kitchen/office T), so their valves stayed open, while the plan's
+valve cap assumed the schedule's 21.5/25.0/21.5 and shut the bedroom and office T valves (factor 0.53 or the
+run logic) as soon as those rooms passed 21.25 degC. Check (`hack/climate_vacation_followup.py heat`): the model
+from each recorded decision origin, driven by the heating the unit actually executed (mode code and measured water
+target), against the measured space heat and room mean. Predicted over measured heat, 12 h horizons:
+
+| Origins | Schedule valves (old) | Measured valves (new) | Refit law, leave-day-out, measured valves |
+|---|---|---|---|
+| Live before the vacation (119) | 0.59 (MdAPE 38%) | 1.00 (10%) | 1.01 (10%) |
+| After the telemetry gap, 12-01 to 12-03 (12) | 0.56 (44%) | 0.95 (7%) | 1.13 (10%) |
+| The 12-02 warm-up, 08:00 to `ready_at` | 0.66 | 1.05 | |
+
+The prior's heat law (S3 legacy fit, `h_e` 0.466 kW/K, cap 4.0 kW, never fitted on live data) predicts the live
+heat within 0 to 5% once the valves are right; a three-parameter refit on the 411 live `Heat+DHW` slots (10 days;
+`h_e` 0.475, `qm0` 4.6, `qm1` 0.037) is no better out of sample, so **the heat law is not recalibrated** and the prior
+(`2311c010392f`) stays. Open: the cap is weakly identified (20 live slots above 10 K of water-minus-slab, measured
+about 30% above the capped law), so a cold-house recovery at high water is still modelled slow (fail-safe:
+extra kWh). Room-mean errors with the right heat are the thermal model's own (12 h bias +0.25 K before the
+vacation, -0.36 K after it, -0.63 K on the 12-02 warm-up): its structure, not a planning input.
+
 ## Recalibrate by
 
 `uv run python hack/climate_mpc_replay.py --feature-set <id> --dataset <dir> --workers 30` (options
 `--weather persistence`, `--model c2`, `--offsets 0,1,2,3`) on new-regime data after the 28-day
 settling period. Acceptance is section A of the [2026-27 preregistration](../planning/climate-preregistration-2026-27.md)
-on live data (the B2 shadow; B3); this offline replay grants nothing. TODO (future extension, not code): schedule the legionella cycle (owner wish, design section 7.2).
+on live data (the B2 shadow; B3); this offline replay grants nothing. The plan's heat (valve input and heat law)
+is checked on live data with `uv run python hack/climate_vacation_followup.py heat --records <copied
+climate_decisions> --prior <id> --start <UTC> --end <UTC> --vacation <leave>,<return> --gap <start>,<end>
+--prometheus-url <port-forward>`; acceptance, on the 12 h horizons of the origins outside a vacation: predicted over
+measured space heat within 0.85 to 1.15 and its median absolute percentage error at most 15% (the preregistered
+heat criterion's limit). TODO (future extension, not code): schedule the legionella cycle (owner wish, design section 7.2).
 
 ## KPIs
 
@@ -166,6 +201,8 @@ observed because it never acts.
 ## Status
 
 **stale** (2026-11-18; provisional before): offline replay; the live shadow (B2) runs since 2026-10-31. Exploratory model, no gate yet.
+2026-12-03: the plan's valve input switched to the measured setpoints (MPC config change, new lineage; prior unchanged,
+[regime log](regime-log.md)); stays `stale`.
 Since 2026-11-18 about 14:28 local its plan is executed: the optimizer's climate actuator writes the heat mode and the
 Z1 water target (`climate_actuation.mode: live`, owner approval, [regime log](regime-log.md),
 [ADR-0009](../adr/0009-live-climate-control.md)), so the legacy heat law, offsets and COP it was calibrated on no longer

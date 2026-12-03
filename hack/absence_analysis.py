@@ -15,7 +15,7 @@ answers four questions:
    (bias, RMSE): the prior, the prior with ``ua``/``q0`` re-estimated as the service does on the
    28 days before Leave, and empty-house variants with the diurnal gain ``D = 0``: ``q0`` refitted
    on the coasting windows with the physics fixed (also leave-one-out), ``q0`` and ``ua``, and every
-   parameter (exploratory, in sample).
+   parameter (exploratory; in sample, and leave-one-out as ``empty_free_loo``).
 3. **Warm-up**: measured, from the first heating slot after the absence to the room mean (and each
    room) at 21 degC, with the heat delivered; the model's prediction of the same warm-up from the
    measured heat; and the model's fastest recovery (top water level every slot, the prior's heat
@@ -76,6 +76,7 @@ FLOOR_C = 21.0
 DAY_MIN_C = (23.5, 24.0)
 WARMUP_T_OUT = (0.0, 3.0, 6.0, 9.0, 12.0)
 WARMUP_MAX_H = 120
+FREE = ("q0", "ua", "c_a", "c_s", "k")  # the free empty-house refit (a slow node in disguise)
 MIN_COAST_H = 24  # an absence whose heating stayed off for less than this is not a coasting case
 GRACE_SLOTS = 4  # heating in the first hour after Leave is the tail of the last run
 #: the series the job reads: the live shadow's, without the comfort helpers (which did not exist)
@@ -619,7 +620,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # empty-house q0 (D = 0, physics fixed), all absences and leave-one-out
     q0_all, rmse_all = fit_empty(cases, prior, nd, ("q0",))
     qua_all, rmse_qua = fit_empty(cases, prior, nd, ("q0", "ua"))
-    free_all, rmse_free = fit_empty(cases, prior, nd, ("q0", "ua", "c_a", "c_s", "k"))
+    free_all, rmse_free = fit_empty(cases, prior, nd, FREE)
     report["empty_fit"] = {
         "cases": [a.label for a, _x in cases],
         "free_d0": {k: _r(v, 4) for k, v in free_all.items()},
@@ -632,6 +633,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "equilibrium_excess_k_q0_d0": _r(q0_all["q0"] / prior["ua"]),
         "equilibrium_excess_k_q0_ua_d0": _r(qua_all["q0"] / qua_all["ua"]),
         "loo_q0": {},
+        "loo_free": {},
     }
     rows: list[dict[str, Any]] = []
     for a in absences:
@@ -645,6 +647,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         others = [c for c in cases if c[0] is not a]
         q0_loo, _ = fit_empty(others, prior, nd, ("q0",)) if others else (q0_all, 0.0)
         report["empty_fit"]["loo_q0"][a.label] = _r(q0_loo["q0"], 4)
+        free_loo, _ = fit_empty(others, prior, nd, FREE) if others else (free_all, 0.0)
+        report["empty_fit"]["loo_free"][a.label] = {k: _r(v, 4) for k, v in free_loo.items()}
         preds = {
             "prior": coast(prior, nd, a, x0, a.t_leave, n),
             "reest": coast(a_re, nd, a, x0, a.t_leave, n),
@@ -653,6 +657,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "empty_all": coast(empty_params(prior, nd, **q0_all), nd, a, x0, a.t_leave, n),
             "empty_q0_ua": coast(empty_params(prior, nd, **qua_all), nd, a, x0, a.t_leave, n),
             "empty_free": coast(empty_params(prior, nd, **free_all), nd, a, x0, a.t_leave, n),
+            "empty_free_loo": coast(empty_params(prior, nd, **free_loo), nd, a, x0, a.t_leave, n),
         }
         rec["coast"] = {k: errors(p, obs) for k, p in preds.items()}
         trajectories(rows, a, preds)
