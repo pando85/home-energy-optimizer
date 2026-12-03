@@ -383,6 +383,9 @@ class ClimateActuator:
             if vacation is not None and vacation.enabled and vacation.dhw_switch.enabled
             else None
         )
+        self._dhw_debounce = timedelta(
+            minutes=vacation.dhw_switch.debounce_minutes if vacation is not None else 0
+        )
         self.dhw_state = dhw_state or DhwSwitchState()
         self._persist_dhw = persist_dhw
         self._dhw_dirty = False
@@ -939,7 +942,9 @@ class ClimateActuator:
         a state change or a write only while the actuator is permitted to write."""
         if self._dhw_entity is None:
             return []
-        decision: Decision = decide(self.dhw_state, r.vacation, now, self._dhw_current())
+        decision: Decision = decide(
+            self.dhw_state, r.vacation, now, self._dhw_current(), self._dhw_debounce
+        )
         self.dhw_intended = decision.intended
         if not controlled:
             self.dhw_reason = None
@@ -1317,6 +1322,7 @@ class ClimateActuator:
             "off_by_optimizer": self.dhw_state.off_by_optimizer,
             "pending_off": self.dhw_state.pending_start is not None,
             "handled_start": self.dhw_state.handled_start,
+            "lost_since": self.dhw_state.lost_since,
             "reason": self.dhw_reason,
             "retry_at": None if self._dhw_retry_at is None else self._dhw_retry_at.isoformat(),
             "state_saved": not self._dhw_dirty,

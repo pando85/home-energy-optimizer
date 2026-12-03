@@ -79,6 +79,9 @@ class DhwSwitchSettings:
 
     enabled: bool = False
     entity: str = "input_boolean.appdaemon_dhw_enable"
+    #: A window that is cancelled, rejected or not started switches the helper back on only after
+    #: this long (the owner may be editing the dates); 0 switches it on at once.
+    debounce_minutes: int = 30
 
 
 @dataclass(frozen=True)

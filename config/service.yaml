@@ -482,6 +482,9 @@ climate_shadow:
     dhw_switch:
       enabled: true
       entity: input_boolean.appdaemon_dhw_enable
+      # A cancelled or rejected window (the owner editing the dates, one helper unknown) switches the
+      # helper back on only after this many minutes; a new Return with the same Leave never does.
+      debounce_minutes: 30
   # Observer fast restart (ADR-0010 amendment 2026-12-03): after a data gap restarts the observer,
   # the LIVE decision plans again once the observer is this many 15-minute slots old (1 to 96).  Its
   # error decays by about 0.8 per slot: on 722 replayed restarts (2026-10 to 2026-12) the 24 h
