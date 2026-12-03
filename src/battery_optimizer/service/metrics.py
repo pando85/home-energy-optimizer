@@ -781,6 +781,14 @@ def _climate_families(c: dict[str, Any]) -> Iterable[Metric]:
     queue = family("scoring_queue", "Decisions waiting for their horizon to be observed", [])
     queue.add_metric([], float(c.get("queue") or 0))
     yield queue
+    tele = GaugeMetricFamily(
+        f"{PREFIX}_climate_heat_pump_telemetry_age_seconds",
+        "Age of the newest heat-pump telemetry update at the last decision (stale above the limit)",
+        labels=[],
+    )
+    if c.get("heat_pump_telemetry_age_s") is not None:
+        tele.add_metric([], float(c["heat_pump_telemetry_age_s"]))
+    yield tele
     top_last = family(
         "last_plan_top_offset_share_ratio",
         "Share of the last plan's heating slots at the top water offset",

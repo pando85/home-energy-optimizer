@@ -687,6 +687,80 @@ def test_a_missing_room_reading_keeps_the_normal_fallback_while_away():
     assert rec["vacation_hold"] is None and rec["fallback"] == "no_plan"
 
 
+@pytest.mark.parametrize("plan_kind", ["valid", "no_state"])
+def test_a_lost_mode_sensor_far_from_the_return_holds_and_writes_nothing(plan_kind):
+    # amendment 2026-12-03: the bridge hung and the mode sensor went unknown; 1223 safe-state write
+    # attempts followed.  Inside the hold window the rooms are readable, so heating is held off.
+    clock = FakeClock(ANOW)
+    store = _vac_world(
+        clock, ANOW - timedelta(days=1), ANOW + timedelta(days=5), mode="unavailable", rooms=16.0
+    )
+    actuator, ha, metrics = _make(clock, store)
+    if plan_kind == "valid":
+        kw = {"plan": make_plan(1, t0=ANOW - timedelta(minutes=20))}
+        reason = "mode_sensor_unavailable"
+    else:
+        kw = {
+            "plan": {**make_plan(status="skipped", t0=ANOW - timedelta(minutes=20)), "slots": None},
+            "plan_status": "no_state",
+        }
+        reason = "observer_no_state"
+    for _ in range(30):  # far past the restart grace: still no safe state
+        rec = _tick(actuator, ctx(clock, **kw))
+        clock.advance(60)
+    assert rec["fallback"] is None and rec["vacation_hold"] == reason
+    assert rec["desired"]["source"] == "vacation_hold" and rec["desired"]["heating"] is False
+    assert rec["guard_reasons"] == []
+    assert ha.writes() == []  # nothing that could not be read back
+    assert len(ha.heartbeats()) == 30
+    assert _count(metrics, "climate_actuator_vacation_fallbacks", reason=reason) == 1
+    assert _count(metrics, "climate_actuator_fallbacks", reason=reason) == 0
+
+
+def test_a_lost_mode_sensor_still_forces_heat_for_a_room_below_the_guard():
+    clock = FakeClock(ANOW)
+    rooms = {"bedroom": 11.0, "hall_kitchen": 16.0, "office_t": 16.0}
+    store = _vac_world(
+        clock, ANOW - timedelta(days=1), ANOW + timedelta(days=5), mode="unavailable", rooms=rooms
+    )
+    actuator, ha, _ = _make(clock, store)
+    rec = _tick(actuator, ctx(clock, plan=None))
+    assert rec["desired"]["source"] == "vacation_guard" and rec["desired"]["heating"] is True
+    assert ("heishamon_heatmode", HEAT_ON) in ha.writes()
+
+
+def test_stale_telemetry_makes_the_hold_write_nothing_on_a_frozen_mode_sensor():
+    # the bridge froze with the mode sensor at Heat+DHW: a DHW write could never be read back
+    clock = FakeClock(ANOW)
+    store = _vac_world(
+        clock, ANOW - timedelta(days=1), ANOW + timedelta(days=5), mode=HEAT_ON, rooms=16.0
+    )
+    actuator, ha, _ = _make(clock, store)
+    rec = _tick(actuator, ctx(clock, plan=None, heat_pump_stale=True))
+    assert rec["vacation_hold"] == "no_plan" and rec["fallback"] is None
+    assert ha.writes() == [] and len(ha.heartbeats()) == 1
+    # fresh telemetry again: the hold switches heating off as before
+    clock.advance(60)
+    _tick(actuator, ctx(clock, plan=None))
+    assert ha.writes() == [("heishamon_heatmode", HEAT_OFF)]
+
+
+def test_a_lost_mode_sensor_near_the_return_keeps_the_normal_fallback():
+    clock = FakeClock(ANOW)
+    end = ANOW + timedelta(hours=40)  # ready_at - 48 h is already past
+    store = _vac_world(clock, ANOW - timedelta(days=3), end, mode="unavailable", rooms=16.0)
+    actuator, _ha, _ = _make(clock, store)
+    rec = _tick(actuator, ctx(clock, make_plan(1, t0=ANOW - timedelta(minutes=20))))
+    assert rec["vacation_hold"] is None
+    assert rec["guard_reasons"] == [
+        "restart_grace"
+    ]  # the normal restart grace, then the safe state
+    clock.advance(11 * 60)
+    rec = _tick(actuator, ctx(clock, make_plan(1, t0=ANOW - timedelta(minutes=20))))
+    assert rec["fallback"] == "mode_sensor_unavailable" and rec["vacation_hold"] is None
+    assert rec["desired"]["source"] == "safe_state"
+
+
 def test_an_invalid_window_is_ignored_by_the_actuator():
     clock = FakeClock(ANOW)
     store = _vac_world(clock, ANOW + timedelta(days=5), ANOW - timedelta(days=1), rooms=16.0)

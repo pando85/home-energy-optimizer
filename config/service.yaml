@@ -463,6 +463,29 @@ climate_shadow:
     # The comfort penalty of the slots from ready_at to Return is this many times the normal one
     # (soft: never infeasible): a shortfall at the return is essentially never optimal.
     return_penalty_factor: 10.0
+  # Observer fast restart (ADR-0010 amendment 2026-12-03): after a data gap restarts the observer,
+  # the LIVE decision plans again once the observer is this many 15-minute slots old (1 to 96).  Its
+  # error decays by about 0.8 per slot: on 722 replayed restarts (2026-10 to 2026-12) the 24 h
+  # prediction from the 8-slot state was within 0.1 K of the long-running one.  Such a warm start is
+  # recorded (origin.warm_start) and never scored; the replay, the gates and the scoring keep 96.
+  live_min_observer_slots: 8
+  # Freshness of the heat pump's telemetry (climate/hp_telemetry.py): where the newest HA
+  # last_updated of these entities (Prometheus hass_last_updated_time_seconds) is older than
+  # max_age_minutes (15 to 360) at a slot's end, every heat-pump input of the decision is unknown in
+  # that slot (the bridge froze for ~68 h from 2026-11-26 while HA kept the last values).  The power
+  # topics are in the set because they are re-stamped every ~5 min even at 0 W; the water-circuit
+  # sensors alone go 30 min to 2.4 h without an update while the unit idles.
+  heat_pump_telemetry:
+    enabled: true
+    max_age_minutes: 30
+    entities:
+      - sensor.aquarea_outlet_temperature
+      - sensor.aquarea_inlet_temperature
+      - sensor.aquarea_pump_flow
+      - sensor.aquarea_outside_ambient_temperature
+      - sensor.aquarea_heat_power_consumed
+      - sensor.aquarea_heat_power_produced
+      - sensor.aquarea_dhw_power_consumed
 
 # Live climate control (ADR-0009): the optimizer is the only writer of space heating (the heat-pump
 # operating mode and the Z1 water target).  INDEPENDENT of the battery's `mode`.  mode: shadow

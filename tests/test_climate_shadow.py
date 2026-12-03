@@ -255,6 +255,97 @@ def test_a_short_scrape_outage_does_not_stop_the_observer(minutes, status):
     assert ("origin" in rec) is (status == "planned")
 
 
+def _restarted(hours_since_restart: float):
+    """A decision whose observer restarted *hours_since_restart* ago (a 3 h data outage)."""
+    t0 = MIDNIGHT + timedelta(hours=10)
+    start = t0 - timedelta(days=4)
+    gap_end = t0 - timedelta(hours=hours_since_restart)
+    samples = _without(house(start, t0 + timedelta(minutes=5)), gap_end - timedelta(hours=3), 180)
+    d = live_data(t0, samples=samples)
+    inputs = shadow.LiveInputs(
+        regime="legacy", forecast=forecast_record(t0 - timedelta(minutes=55))
+    )
+    return t0, d, inputs
+
+
+def test_the_live_decision_plans_after_a_short_warm_up_as_a_warm_start():
+    """2026-12-01: the full 96-slot warm-up kept the safe state for 24.5 h after the data came
+    back.  The live decision plans once the observer is ``min_observer_slots`` old."""
+    sp = prior()
+    t0, d, inputs = _restarted(3)
+    full = shadow.decide(sp, model_rec(sp), d, MPC, t0, inputs, settings=SETTINGS)
+    assert full["status"] == "no_state" and "origin" not in full  # the replay's 96 slots
+    rec = shadow.decide(
+        sp, model_rec(sp), d, MPC, t0, inputs, settings=SETTINGS, min_observer_slots=8
+    )
+    assert rec["status"] == "planned", rec.get("status")
+    origin = rec["origin"]
+    assert origin["warm_start"] is True and 8 <= origin["age_slots"] < shadow.WARMUP_SLOTS
+    # a warm start is planned on, never scored (the preregistered scoring keeps 96 slots)
+    assert not shadow.scorable(rec)
+    assert shadow.score(sp, rec, d, MPC) is None
+    # younger than the live warm-up: still no state
+    t0, d, inputs = _restarted(1)
+    young = shadow.decide(
+        sp, model_rec(sp), d, MPC, t0, inputs, settings=SETTINGS, min_observer_slots=8
+    )
+    assert young["status"] == "no_state" and "origin" not in young
+
+
+def test_a_fully_warmed_observer_is_not_a_warm_start():
+    sp = prior()
+    t0 = MIDNIGHT + timedelta(hours=10)
+    inputs = shadow.LiveInputs(
+        regime="legacy", forecast=forecast_record(t0 - timedelta(minutes=55))
+    )
+    rec = shadow.decide(
+        sp, model_rec(sp), live_data(t0), MPC, t0, inputs, settings=SETTINGS, min_observer_slots=8
+    )
+    assert rec["origin"]["warm_start"] is False and rec["origin"]["age_slots"] >= 96
+    assert shadow.scorable(rec)
+    assert shadow.scorable({"origin": {"x0": [1, 2]}})  # records written before the field
+
+
+@pytest.mark.parametrize("slots", [0, 97])
+def test_the_live_warm_up_is_bounded_by_the_full_one(slots):
+    sp = prior()
+    t0 = MIDNIGHT + timedelta(hours=10)
+    with pytest.raises(ValueError, match="min_observer_slots"):
+        shadow.decide(
+            sp,
+            model_rec(sp),
+            live_data(t0),
+            MPC,
+            t0,
+            shadow.LiveInputs(regime="legacy"),
+            min_observer_slots=slots,
+        )
+
+
+def test_the_job_plans_a_warm_start_but_never_queues_it_for_scoring(tmp_path):
+    t0 = MIDNIGHT + timedelta(hours=10)
+    gap = t0 - timedelta(hours=6)  # the observer restarts 3 h before t0
+
+    class Outage(FakeSamples):
+        def __call__(self, now):
+            return _without(super().__call__(now), gap, 180)
+
+    samples = Outage(MIDNIGHT - timedelta(days=12), MIDNIGHT + timedelta(days=3))
+    job = make_job(tmp_path, samples)
+    assert job.run_once(t0 + timedelta(minutes=10), shadow.LiveInputs("legacy"))["status"] == (
+        "planned"
+    )
+    (rec,) = read(tmp_path, "climate_decisions")
+    assert rec["origin"]["warm_start"] is True and job.queue == {}
+    again = make_job(tmp_path, samples)  # nor after a restart of the service
+    again.load(t0 + timedelta(minutes=20))
+    assert again.queue == {}
+    slow = make_job(tmp_path / "slow", samples, live_min_observer_slots=96)
+    assert slow.run_once(t0 + timedelta(minutes=10), shadow.LiveInputs("legacy"))["status"] == (
+        "no_state"
+    )
+
+
 def test_bridge_outages_holds_heat_over_short_runs_only():
     w = np.column_stack([np.arange(20.0), np.ones(20), np.ones(20), np.ones(20)])
     cooling = np.zeros(20, dtype=bool)

@@ -54,7 +54,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from battery_optimizer.climate import b2d, fit, mpc_replay, plant, vacation
+from battery_optimizer.climate import b2d, fit, hp_telemetry, mpc_replay, plant, vacation
 from battery_optimizer.climate.config import ClimateConfig
 from battery_optimizer.climate.cop import CopModel
 from battery_optimizer.climate.data import ClimateData, Site, build_climate_data, room_offsets
@@ -103,6 +103,7 @@ __all__ = [
     "parse_dhw_plan",
     "refit",
     "save_prior",
+    "scorable",
     "score",
     "scoring_due",
 ]
@@ -114,7 +115,9 @@ PRIOR_FILE = "prior.json"
 STEP_US = 900 * 1_000_000
 WARMUP_SLOTS = mpc_replay.WARMUP_SLOTS
 #: Longest run of slots without a heat reading (a Prometheus or Home Assistant outage) the live
-#: observer bridges; a longer one restarts it and costs ``WARMUP_SLOTS`` before the next plan.
+#: observer bridges; a longer one restarts it, and the live decision plans again once the observer
+#: is ``live_min_observer_slots`` old (a **warm start**, never scored; the replay, the gates and the
+#: scoring keep ``WARMUP_SLOTS``).
 MAX_BRIDGE_SLOTS = 4
 
 #: The thermostat rooms of design section 3: the preregistered room-mean.
@@ -182,8 +185,11 @@ WINDOW_RANGE_H = (0.0, 24.0)
 COMFORT_MAX_AGE_S = 2 * 3600
 
 
-def live_sources(price_entity: str | None) -> dict[str, tuple[str, str]]:
-    """``source key -> (entity id, Prometheus metric)`` of every series the job fetches."""
+def live_sources(
+    price_entity: str | None, telemetry: hp_telemetry.TelemetryRule | None = None
+) -> dict[str, tuple[str, str]]:
+    """``source key -> (entity id, Prometheus metric)`` of every series the job fetches (with
+    *telemetry*, the ``last_updated`` series of its entities, :mod:`.hp_telemetry`)."""
     out = {s.source: (s.entity, ENTITY_SPECS[s.extract_key].metric) for s in LIVE_SIGNALS}
     if price_entity:
         out[PRICE_KEY] = (price_entity, PRICE_METRIC)
@@ -192,6 +198,8 @@ def live_sources(price_entity: str | None) -> dict[str, tuple[str, str]]:
             out[f"comfort_{kind}_{room}"] = (f"{prefix}{room}", COMFORT_METRIC)
     for field, entity in WINDOW_HELPERS.items():
         out[f"comfort_window_{field}"] = (entity, COMFORT_METRIC)
+    if telemetry is not None:
+        out.update(hp_telemetry.sources(telemetry))
     return out
 
 
@@ -242,13 +250,17 @@ def build_live_data(
     end: datetime,
     config: ClimateConfig,
     site: Site,
+    stale: np.ndarray | None = None,
 ) -> ClimateData:
     """The climate signals on ``[start, end)`` from raw samples (slots without samples unknown).
 
     The price series, when present, is the slot's time-weighted mean of the PVPC sensor, which
-    the legacy rule replay reads for ``u``."""
+    the legacy rule replay reads for ``u``.  *stale* (one flag per slot) makes every heat-pump
+    signal unknown in the flagged slots (:func:`.hp_telemetry.mask_table`)."""
     edges = slot_edges_us(start, end)
     table = assemble_table(dict(series), edges, signals=CLIMATE_SIGNALS)
+    if stale is not None:
+        table = hp_telemetry.mask_table(table, stale, CLIMATE_SIGNALS)
     prices = None
     raw = series.get(PRICE_KEY)
     if raw is not None:
@@ -649,6 +661,8 @@ class LiveInputs:
     room_guard: Mapping[str, Any] | None = None
     #: The owner's vacation window at the decision (ADR-0010), ``None`` when not read.
     vacation: vacation.VacationRead | None = None
+    #: The heat-pump telemetry's freshness (:func:`.hp_telemetry.summary`), ``None`` when off.
+    heat_pump_telemetry: Mapping[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -679,6 +693,7 @@ def _context(
     t0: int,
     settings: PlanSettings,
     comfort: Mapping[str, Mapping[str, float]] | None = None,
+    min_age: int = WARMUP_SLOTS,
 ) -> mpc_replay.Context:
     hour_frac, weekend = b2d.slot_calendar(d)
     diurnal = b2d.diurnal_matrix(hour_frac, weekend, cfg.model.diurnal_harmonics)
@@ -699,6 +714,7 @@ def _context(
         t_out_causal=causal,
         space_heat=mpc_replay.space_heat_state(d),
         comfort_override=comfort,
+        min_age=min_age,
     )
 
 
@@ -717,6 +733,7 @@ def decide(
     settings: PlanSettings | None = None,
     comfort: Mapping[str, Mapping[str, float]] | None = None,
     vacation_settings: vacation.VacationSettings | None = None,
+    min_observer_slots: int = WARMUP_SLOTS,
 ) -> dict[str, Any]:
     """The decision record at *t0_at* (a slot start of *d*; *d* extends one horizon past it).
 
@@ -731,8 +748,14 @@ def decide(
     schedule at the decision is the best knowledge of the schedule after it); absent values fall
     back to the config.
 
-    ``origin`` (the observer state the predictions start from) is kept whenever it exists, so the
-    prediction is scored even if the plan fails; ``plan`` is the MPC's (never executed)."""
+    ``origin`` (the observer state the predictions start from) is kept whenever the observer is
+    at least *min_observer_slots* old, so the prediction is scored even if the plan fails;
+    ``plan`` is the MPC's (never executed).  The live service passes ``live_min_observer_slots``
+    (a few hours: the observer's error decays by a factor of about 0.8 per slot); an origin younger
+    than ``WARMUP_SLOTS`` is a **warm start** (``origin.warm_start``), planned on but never scored
+    (:func:`scorable`).  Without an origin the status is ``no_state``."""
+    if not 1 <= min_observer_slots <= WARMUP_SLOTS:
+        raise ValueError(f"min_observer_slots must be in 1 to {WARMUP_SLOTS}")
     cfg = live_config(cfg)
     vs = vacation_settings or vacation.VacationSettings()
     read = inputs.vacation or vacation.VacationRead(None, None)
@@ -770,7 +793,7 @@ def decide(
     dhw = d.dhw.copy()
     dhw[t0:hi] = horizon_dhw
     live = replace(d, t_out_debiased=history_t_out, t_out_filled=None, dhw=dhw)
-    ctx = _context(sp, live, cfg, model, t0, settings, comfort)
+    ctx = _context(sp, live, cfg, model, t0, settings, comfort, min_observer_slots)
     local = t0_at.astimezone(d.tz)
     rec: dict[str, Any] = {
         "kind": "climate_decision",
@@ -798,6 +821,7 @@ def decide(
             "away": inputs.away,
             "room_guard": inputs.room_guard,
             "vacation": vacation.view(read, t0_at, guard_c=vs.guard_c),
+            "heat_pump_telemetry": inputs.heat_pump_telemetry,
         },
     }
     levels = mpc_replay.comfort_levels(model.rooms, cfg, comfort)
@@ -826,8 +850,12 @@ def decide(
     }
     x0 = ctx.season.states[t0]
     age = int(ctx.season.age[t0])
-    if np.isfinite(x0).all() and age >= WARMUP_SLOTS:
-        rec["origin"] = {"x0": [float(v) for v in x0], "age_slots": age}
+    if np.isfinite(x0).all() and age >= min_observer_slots:
+        rec["origin"] = {
+            "x0": [float(v) for v in x0],
+            "age_slots": age,
+            "warm_start": age < WARMUP_SLOTS,
+        }
     inp = mpc_replay.decision_inputs(ctx, t0)
     if inp is None:
         rec["status"] = "no_inputs" if "origin" in rec else "no_state"
@@ -917,6 +945,14 @@ def decision_hours(
 # ---------------------------------------------------------------------------
 
 
+def scorable(decision: Mapping[str, Any]) -> bool:
+    """A decision whose prediction is scored: it has an origin and the origin is not a warm start
+    (an observer younger than ``WARMUP_SLOTS``; the preregistered scoring keeps the full
+    warm-up)."""
+    origin = decision.get("origin")
+    return isinstance(origin, Mapping) and not origin.get("warm_start", False)
+
+
 def scoring_due(t0_at: datetime, horizon_hours: int, now: datetime, tz: ZoneInfo) -> bool:
     """An origin is scored once the local day holding its last horizon slot has ended."""
     last = t0_at + timedelta(hours=horizon_hours) - timedelta(minutes=15)
@@ -944,8 +980,8 @@ def score(
     cfg: MpcConfig,
 ) -> dict[str, Any] | None:
     """The score record of one decision with an origin, from the measured *d*; ``None`` when *d*
-    does not hold the origin and its horizon."""
-    if "origin" not in decision:
+    does not hold the origin and its horizon, or when the origin is a warm start."""
+    if not scorable(decision):
         return None
     check_gate_rooms(d)
     cfg = live_config(cfg)

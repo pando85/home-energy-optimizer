@@ -518,6 +518,13 @@ def test_the_committed_config_keeps_the_job_off_with_placeholder_entities():
         ({"climate_shadow.room_spike_guard.window_minutes": 0}, "window_minutes"),
         ({"climate_shadow.room_spike_guard.max_hold_minutes": 10}, "max_hold_minutes"),
         ({"climate_shadow.room_spike_guard.enabled": "yes"}, "enabled"),
+        ({"climate_shadow.live_min_observer_slots": 0}, "live_min_observer_slots"),
+        ({"climate_shadow.live_min_observer_slots": 97}, "live_min_observer_slots"),
+        ({"climate_shadow.heat_pump_telemetry.surprise": 1}, "unknown climate_shadow.heat_pump"),
+        ({"climate_shadow.heat_pump_telemetry.max_age_minutes": 10}, "max_age_minutes"),
+        ({"climate_shadow.heat_pump_telemetry.entities": []}, "entities"),
+        ({"climate_shadow.heat_pump_telemetry.entities": ["nope"]}, "entities"),
+        ({"climate_shadow.heat_pump_telemetry.enabled": "yes"}, "enabled"),
     ],
 )
 def test_bad_climate_shadow_config_is_refused(tmp_path, overrides, match):
@@ -538,6 +545,28 @@ def test_the_spike_guard_is_on_by_default_and_configurable(tmp_path):
     assert not rule.enabled and rule.max_rise_k == 3.0 and rule.window_minutes == 30
 
 
+def test_the_fast_restart_and_the_telemetry_check_are_on_by_default_and_configurable(tmp_path):
+    from battery_optimizer.climate.hp_telemetry import DEFAULT_ENTITIES
+
+    s = load_service_config(REPO / "config" / "service.yaml").climate_shadow
+    assert s.live_min_observer_slots == 8
+    tele = s.heat_pump_telemetry
+    assert tele.enabled and tele.max_age_minutes == 30 and tele.entities == DEFAULT_ENTITIES
+    custom = load_service_config(
+        write_service_config(
+            tmp_path,
+            **{
+                "climate_shadow.live_min_observer_slots": 96,
+                "climate_shadow.heat_pump_telemetry.enabled": False,
+                "climate_shadow.heat_pump_telemetry.entities": ["sensor.aquarea_pump_flow"],
+            },
+        )
+    ).climate_shadow
+    assert custom.live_min_observer_slots == 96
+    assert not custom.heat_pump_telemetry.enabled
+    assert custom.heat_pump_telemetry.entities == ("sensor.aquarea_pump_flow",)
+
+
 def test_go_live_and_the_battery_config_hash(tmp_path):
     base = load_service_config(write_service_config(tmp_path))
     on = load_service_config(
@@ -556,6 +585,7 @@ CLIMATE = REPO / "src" / "battery_optimizer" / "climate"
 CLIMATE_SHADOW_MODULES = [
     *sorted(CLIMATE.glob("mpc*.py")),
     CLIMATE / "b2d.py",
+    CLIMATE / "hp_telemetry.py",
     CLIMATE / "plan_export.py",
     CLIMATE / "room_guard.py",
     CLIMATE / "shadow.py",

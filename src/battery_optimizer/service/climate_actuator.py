@@ -19,9 +19,12 @@ turns it into a desired state:
   floor is the building guard ``climate_shadow.vacation.guard_c`` (a room below it forces
   ``Heat+DHW``, counted as a guard override); from ``ready_at`` the normal floors.  Inside
   ``[start, ready_at - lookahead_hours)`` a fallback caused by the plan (none, stale, failed,
-  invalid, no observer state) is a **vacation hold** instead: heating off (``DHW``), the guard still
-  enforced, no safe state.  A room reading or mode sensor that is missing keeps the normal
-  fallback, and from ``ready_at - lookahead_hours`` on the normal fallback applies again.
+  invalid, no observer state) or by the heat pump's telemetry (the mode sensor unavailable) is a
+  **vacation hold** instead: heating off (``DHW``), the guard still enforced, no safe state; while
+  the mode sensor is unavailable or the telemetry stale (the shadow's freshness check) the hold
+  writes nothing but the heartbeat (a write could not be confirmed), a guard override still writes
+  ``Heat+DHW``.  No usable room reading keeps the normal fallback, and from
+  ``ready_at - lookahead_hours`` on the normal fallback applies again (amendment 2026-12-03).
 * A Home Assistant restart is not a loss of control: after the session drops and syncs again, or
   while the mode sensor is unavailable (the room readings too, right after a restart), the actuator
   **holds** (writes nothing but the heartbeat, guard reason ``restart_grace``) for
@@ -177,6 +180,9 @@ class ClimateContext:
     #: The status of the decision record behind the plan (``planned``, ``no_state``, ``no_inputs``,
     #: ``plan_failed``, ``error``): what names the fallback.
     plan_status: str | None
+    #: The heat pump's telemetry was stale at the last decision (``hp_telemetry``): inside the
+    #: vacation hold window nothing is written that could not be confirmed.
+    heat_pump_stale: bool = False
 
 
 @dataclass(frozen=True)
@@ -463,14 +469,15 @@ class ClimateActuator:
 
     def _vacation_holds(self, r: _Readings, reason: str, now: datetime) -> bool:
         """Whether a fallback for *reason* is a vacation hold: the house is empty, the return is
-        further than the look-ahead, the reason is the plan's (a missing room reading or mode
-        sensor keeps the normal fallback) and the unit and a room can be read."""
+        further than the look-ahead, the reason is the plan's or the heat pump's telemetry (the
+        mode sensor unavailable; amendment 2026-12-03) and a room can be read (without a room
+        reading the guard cannot be proven: the normal fallback)."""
         v, w = self._vacation, r.vacation
-        if v is None or w is None or not r.absent or reason in _RESTART_REASONS:
+        if v is None or w is None or not r.absent or reason == "no_room_reading":
             return False
         if now >= w.ready_at - timedelta(hours=v.lookahead_hours):
             return False
-        return r.mode is not None and any(t is not None for t in r.rooms.values())
+        return any(t is not None for t in r.rooms.values())
 
     def _room_temperature(self, entity: str, now: datetime) -> float | None:
         """The thermostat's current temperature, or ``None`` when it is missing, unavailable,
@@ -927,7 +934,8 @@ class ClimateActuator:
         if reason not in _RESTART_REASONS:
             self._grace_since = None
         if reason is not None and self._vacation_holds(r, reason, now):
-            return await self._tick_vacation_hold(reason, r, now)
+            blind = r.mode is None or ctx.heat_pump_stale
+            return await self._tick_vacation_hold(reason, r, now, blind=blind)
         if self.vacation_hold is not None:
             log.info("climate actuator vacation hold cleared reason=%s", self.vacation_hold)
             self.vacation_hold = None
@@ -970,11 +978,14 @@ class ClimateActuator:
         return await self._reconcile(desired, r, now)
 
     async def _tick_vacation_hold(
-        self, reason: str, r: _Readings, now: datetime
+        self, reason: str, r: _Readings, now: datetime, *, blind: bool = False
     ) -> tuple[str | None, list[dict[str, Any]]]:
-        """No usable plan while the house is empty and the return is far (ADR-0010): heating off,
-        the building guard still forced, no safe state (an outage must not heat an empty house for
-        a day).  Counted apart from the safe-state fallbacks."""
+        """No usable plan or no heat-pump telemetry while the house is empty and the return is far
+        (ADR-0010): heating off, the building guard still forced, no safe state (an outage must not
+        heat an empty house for a day).  Counted apart from the safe-state fallbacks.
+
+        *blind* (the mode sensor unavailable or the telemetry stale): a write could not be read
+        back, so the hold writes nothing but the heartbeat; a guard override still writes."""
         if self.fallback is not None:  # a safe state written before the hold: leave it behind
             self.fallback = None
         if self.vacation_hold != reason:
@@ -994,6 +1005,10 @@ class ClimateActuator:
             )
         else:
             desired = Desired("vacation_hold", f"vacation_hold:{reason}", False)
+            if blind:
+                self.desired = desired
+                self.holds, self.not_direct_mode = (), False
+                return await self._heartbeat(now), []
         return await self._reconcile(desired, r, now)
 
     async def _reconcile(

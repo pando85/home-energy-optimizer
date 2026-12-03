@@ -244,6 +244,9 @@ class Context:
     space_heat: np.ndarray  # measured space heating per slot: 1 / 0, NaN unknown
     #: live helper values (``{"floor": {room: degC}, "day_min": {room: degC}}``) over the config's
     comfort_override: Mapping[str, Mapping[str, float]] | None = None
+    #: Least observer age (slots since its last restart) a decision plans from: the replay's and the
+    #: gates' ``WARMUP_SLOTS``; only the live decision lowers it (``live_min_observer_slots``).
+    min_age: int = WARMUP_SLOTS
 
     @property
     def horizon(self) -> int:
@@ -326,7 +329,8 @@ def schedule_setpoints(ctx: Context, t0: int, hi: int, rooms: Sequence[str]) -> 
 
 
 def decision_inputs(ctx: Context, t0: int) -> dict[str, Any] | None:
-    """The inputs of the decision at slot *t0*, or ``None`` with no state or no weather.
+    """The inputs of the decision at slot *t0*, or ``None`` with no state (no observer estimate, or
+    one younger than ``ctx.min_age``) or no weather.
 
     Reads the arrays before *t0* only, plus the declared foresight (weather in ``perfect`` mode,
     the DHW mask, sun and calendar) over the horizon."""
@@ -335,7 +339,7 @@ def decision_inputs(ctx: Context, t0: int) -> dict[str, Any] | None:
     if hi > d.n:
         return None
     x0 = ctx.season.states[t0]
-    if not np.isfinite(x0).all() or ctx.season.age[t0] < WARMUP_SLOTS:
+    if not np.isfinite(x0).all() or ctx.season.age[t0] < ctx.min_age:
         return None
     model = ctx.season.at(t0)
     if cfg.replay.weather == "perfect":
