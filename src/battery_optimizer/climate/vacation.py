@@ -104,6 +104,13 @@ class VacationSettings:
     return_penalty_factor: float = 10.0
     #: The hot-water control's switch, held off during the absence (a write, live actuator only).
     dhw_switch: DhwSwitchSettings = DhwSwitchSettings()
+    #: The model that plans while a vacation is active (ADR-0011): ``air_slab_walls`` (the
+    #: three-node model, needs ``walls_prior``) or ``air_slab`` (the current model).  Rollback is
+    #: ``air_slab``.
+    model: str = "air_slab_walls"
+    #: Id of the three-node model's prior (``analysis/v1/climate-walls/priors/<id>``); site
+    #: specific.  ``None``: the current model plans (recorded as ``no_walls_prior``).
+    walls_prior: str | None = None
 
     def entities(self) -> tuple[str, ...]:
         if not self.enabled:
@@ -313,8 +320,11 @@ def view(
     guard_c: float,
     recovery: datetime | None = None,
     return_minimum: Mapping[str, float] | None = None,
+    planning_model: str | None = None,
 ) -> dict[str, Any]:
-    """The contract's vacation object (``inputs.vacation``, the summary's ``vacation``)."""
+    """The contract's vacation object (``inputs.vacation``, the summary's ``vacation``);
+    *planning_model* is the model that planned the decision (ADR-0011), ``None`` when unknown
+    (the summary read from the helpers)."""
     w = read.window
     start = w.start if w else read.rejected_start
     end = w.end if w else read.rejected_end
@@ -329,6 +339,7 @@ def view(
         "return_minimum_c": {r: round(float(v), 2) for r, v in return_minimum.items()}
         if w and return_minimum
         else None,
+        "planning_model": planning_model,
     }
 
 

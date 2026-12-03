@@ -164,6 +164,19 @@ about 30% above the capped law), so a cold-house recovery at high water is still
 extra kWh). Room-mean errors with the right heat are the thermal model's own (12 h bias +0.25 K before the
 vacation, -0.36 K after it, -0.63 K on the 12-02 warm-up): its structure, not a planning input.
 
+**Three-node vacation model (2026-12-03, [ADR-0011](../adr/0011-three-node-thermal-model-for-vacation-planning.md)).**
+While a vacation is active (`[Leave, Return)`) the plan is made with the three-node model when
+`climate_shadow.vacation.model` is `air_slab_walls` and a `walls_prior` is deployed: the same MILP, comfort, horizon
+and valve input, with that model's matrices, its observer state, measured and forecast internal electricity and
+occupancy as exogenous inputs, and its datasheet heat cap. Its heat table takes the warmer of the reference slab and
+the slab's quasi-steady temperature while heating (the fitted slab answers within about an hour, so the free-running
+reference alone over-promises heat and the re-linearisation did not converge). Replay of the first vacation's 48 h
+look-ahead: warm-up start 17 h before `ready_at` instead of 33 h, every room at its return comfort, 18.5 kWh of
+electricity to `ready_at` against 26.8 kWh (15.0 kWh were really used, the hall 1.6 K short); largest solve 3.2 s
+(48 h) and 2.9 s (72 h). Decisions outside a vacation, the scoring and the gate are unchanged (the record's `origin`
+stays the two-state model's; `planning_model` names the model that planned). Not a recalibration trigger of this
+page: no MPC config change.
+
 ## Recalibrate by
 
 `uv run python hack/climate_mpc_replay.py --feature-set <id> --dataset <dir> --workers 30` (options

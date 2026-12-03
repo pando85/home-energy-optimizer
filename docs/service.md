@@ -703,7 +703,7 @@ readiness or the battery planner.
 
 | Kind | One row per | Content |
 |---|---|---|
-| `climate_decisions` | run | `t0`, local day and hour, `midnight`, `regime` and the raw helper state, `prior_id`, `model_hash` and parameters, MPC config hash; `inputs` (weather source, forecast time and its offset from the last reading, horizon outdoor temperature, DHW source and slots, run in progress, setpoints per room and slot, `heat_pump_telemetry`: `age_s` at `t0`, `max_age_s`, `stale`, `stale_slots` of the last 48 h); `origin` (`x0`, observer age `age_slots`, `warm_start`); `plan` (status, every solve's status, time and gap, re-linearisation iterates, per slot on/off, water offset and target, open valve share, predicted room temperatures and electricity, the comfort deficit); `status` (`planned`, `plan_failed`, `no_state`, `no_inputs`, `error`) |
+| `climate_decisions` | run | `t0`, local day and hour, `midnight`, `regime` and the raw helper state, `prior_id`, `model_hash` and parameters, MPC config hash; `inputs` (weather source, forecast time and its offset from the last reading, horizon outdoor temperature, DHW source and slots, run in progress, setpoints per room and slot, `heat_pump_telemetry`: `age_s` at `t0`, `max_age_s`, `stale`, `stale_slots` of the last 48 h); `origin` (`x0`, observer age `age_slots`, `warm_start`); `planning_model` (which thermal model planned, ADR-0011); `plan` (status, every solve's status, time and gap, re-linearisation iterates, per slot on/off, water offset and target, open valve share, predicted room temperatures and electricity, the comfort deficit); `status` (`planned`, `plan_failed`, `no_state`, `no_inputs`, `error`) |
 | `climate_scores` | scored origin | `room_mean` per horizon (the gate): `heat`, `heat_plan_weather`, `persistence` errors in K of the comfort-room mean `t_air`; `design_rooms` (diagnostic: the four thermostat rooms with their prior-season offsets); `accuracy` (the B1 replay's open-loop block: `air`, `hall`, `air_q`, persistence, and `day` for midnight origins); the action used, regime, `prior_id`, `mpc_config_sha256` and a plan summary (status, solve time, heating and top-offset slots, midnight planned electricity) |
 | `climate_days` | completed local day with a decision | coverage of the gate rooms, heat-pump energy and outdoor series, space-heating slots, `valid_heating_day`, the regimes recorded that day |
 | `climate_models` | weekly refit | valid-from day, prior id, parameters, whether the window refitted, window days, model hash, config hashes |
@@ -1691,6 +1691,16 @@ The owner sets **Leave** and **Return** (`climate_shadow.vacation`, two `input_d
 - **Replan.** A change of either helper (not the first state a sync brings) decides the current boundary again
   60 s later (flagged `redecision`, never scored twice) and wakes the actuator, which reads the helpers itself on
   every tick.
+- **Planning model** ([ADR-0011](adr/0011-three-node-thermal-model-for-vacation-planning.md)). While a vacation is
+  active (`[Leave, Return)`) and `climate_shadow.vacation.model` is `air_slab_walls` with a `walls_prior`, the
+  decision plans with the three-node model (air, slab, slow walls; measured internal electricity; the datasheet heat
+  cap): same MILP, comfort, horizon and valves. Its Kalman observer runs at every decision, vacation or not, and
+  its state (state, covariance, time) is overwritten in `<data_dir>/service/v1/climate_walls_observer.json`; a
+  restart continues from it across the gap. The record's `planning_model` says which model planned and why
+  (`vacation`, `no_vacation`, `config`, `no_walls_prior`, `no_observer_state`, `walls_error`), the contract
+  carries `inputs.vacation.planning_model`; `origin` stays the current model's, so scoring and the gate are
+  unchanged. `/status` `climate_shadow.walls` shows the prior, the observer's time and age and the last error.
+  Rollback: `vacation.model: air_slab`.
 - **Model hygiene.** Every window is recorded under `climate_vacations/` (and closed at a cancel or a change),
   so a restart remembers it; the weekly refit of `ua`/`q0` pauses while a vacation overlaps its 28-day window
   (`/status` `climate_shadow.refit_paused: vacation`). Score records carry `vacation_phase`.

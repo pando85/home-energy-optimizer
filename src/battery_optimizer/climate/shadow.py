@@ -54,7 +54,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from battery_optimizer.climate import b2d, fit, hp_telemetry, mpc_replay, plant, vacation
+from battery_optimizer.climate import b2d, fit, hp_telemetry, mpc_replay, plant, vacation, walls
 from battery_optimizer.climate.config import ClimateConfig
 from battery_optimizer.climate.cop import CopModel
 from battery_optimizer.climate.data import ClimateData, Site, build_climate_data, room_offsets
@@ -84,6 +84,7 @@ __all__ = [
     "ROOM_SOURCES",
     "LiveInputs",
     "ShadowPrior",
+    "VacationModel",
     "bridge_outages",
     "build_live_data",
     "comfort_helper_levels",
@@ -101,11 +102,13 @@ __all__ = [
     "observer_inputs",
     "outdoor_series",
     "parse_dhw_plan",
+    "planning_model",
     "refit",
     "save_prior",
     "scorable",
     "score",
     "scoring_due",
+    "walls_observer_inputs",
 ]
 
 SCHEMA_VERSION = 1
@@ -186,10 +189,14 @@ COMFORT_MAX_AGE_S = 2 * 3600
 
 
 def live_sources(
-    price_entity: str | None, telemetry: hp_telemetry.TelemetryRule | None = None
+    price_entity: str | None,
+    telemetry: hp_telemetry.TelemetryRule | None = None,
+    *,
+    gain: bool = False,
 ) -> dict[str, tuple[str, str]]:
     """``source key -> (entity id, Prometheus metric)`` of every series the job fetches (with
-    *telemetry*, the ``last_updated`` series of its entities, :mod:`.hp_telemetry`)."""
+    *telemetry*, the ``last_updated`` series of its entities, :mod:`.hp_telemetry`; with *gain*,
+    the internal-gain series of the vacation model, :data:`.walls.GAIN_SOURCES`)."""
     out = {s.source: (s.entity, ENTITY_SPECS[s.extract_key].metric) for s in LIVE_SIGNALS}
     if price_entity:
         out[PRICE_KEY] = (price_entity, PRICE_METRIC)
@@ -200,6 +207,8 @@ def live_sources(
         out[f"comfort_window_{field}"] = (entity, COMFORT_METRIC)
     if telemetry is not None:
         out.update(hp_telemetry.sources(telemetry))
+    if gain:
+        out.update(walls.GAIN_SOURCES)
     return out
 
 
@@ -287,6 +296,15 @@ def observer_inputs(d: ClimateData, diurnal: np.ndarray) -> np.ndarray:
     w = b2d.full_inputs(d, diurnal)
     w[:, 1] = np.where(d.cooling, np.nan, outdoor_series(d))
     return w
+
+
+def walls_observer_inputs(
+    d: ClimateData, diurnal: np.ndarray, p_el: np.ndarray, occupied: np.ndarray
+) -> np.ndarray:
+    """``w`` of the vacation model (:mod:`.walls`): :func:`observer_inputs`' heat, outdoor, sun
+    and constant, then ``[P_el, occ, occ D]``."""
+    base = observer_inputs(d, diurnal)[:, :4]
+    return np.column_stack([base, walls.extra_columns(p_el, occupied, diurnal)])
 
 
 def bridge_outages(
@@ -664,6 +682,54 @@ class LiveInputs:
     heat_pump_telemetry: Mapping[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class VacationModel:
+    """The three-node model of vacation planning at one decision (ADR-0011)."""
+
+    prior: walls.WallsPrior
+    #: the observer's state at the decision ``t0`` (``None``: no estimate)
+    state: walls.ObserverState | None
+    #: ``P_el`` (kW) on the decision's grid: measured before ``t0``, forecast from it
+    p_el: np.ndarray
+    #: 1 occupied, 0 inside a vacation window, on the decision's grid
+    occupied: np.ndarray
+    #: why the model cannot plan (an observer or input failure), ``None`` when it can
+    error: str | None = None
+
+
+def planning_model(
+    vs: vacation.VacationSettings,
+    window: vacation.VacationWindow | None,
+    t0_at: datetime,
+    vm: VacationModel | None,
+) -> dict[str, Any]:
+    """Which model plans the decision at *t0_at*: the three-node model while a vacation is
+    active (``[start, end)``) and ``vacation.model`` selects it, else the current two-state
+    model.  ``reason`` says why: ``no_vacation``, ``config``, ``vacation``, or what was missing
+    (``no_walls_prior``, ``no_observer_state``, an input error) for a fall back."""
+    active = window is not None and window.start <= t0_at < window.end
+    out: dict[str, Any] = {"name": "air_slab", "reason": "no_vacation", "prior_id": None}
+    if not active:
+        return out
+    if vs.model != walls.MODEL_NAME:
+        return {**out, "reason": "config"}
+    if vm is None:
+        return {**out, "reason": "no_walls_prior"}
+    out["prior_id"] = vm.prior.prior_id
+    if vm.error:
+        return {**out, "reason": vm.error}
+    t0_us = int(t0_at.timestamp() * 1e6)
+    if vm.state is None or vm.state.t_us != t0_us or not np.isfinite(vm.state.x).all():
+        return {**out, "reason": "no_observer_state"}
+    return {
+        "name": walls.MODEL_NAME,
+        "reason": "vacation",
+        "prior_id": vm.prior.prior_id,
+        "x0": [round(float(v), 3) for v in vm.state.x],
+        "observer_age_slots": int(vm.state.age_slots),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Decision
 # ---------------------------------------------------------------------------
@@ -733,6 +799,7 @@ def decide(
     comfort: Mapping[str, Mapping[str, float]] | None = None,
     vacation_settings: vacation.VacationSettings | None = None,
     min_observer_slots: int = WARMUP_SLOTS,
+    vacation_model: VacationModel | None = None,
 ) -> dict[str, Any]:
     """The decision record at *t0_at* (a slot start of *d*; *d* extends one horizon past it).
 
@@ -752,7 +819,12 @@ def decide(
     ``plan`` is the MPC's (never executed).  The live service passes ``live_min_observer_slots``
     (a few hours: the observer's error decays by a factor of about 0.8 per slot); an origin younger
     than ``WARMUP_SLOTS`` is a **warm start** (``origin.warm_start``), planned on but never scored
-    (:func:`scorable`).  Without an origin the status is ``no_state``."""
+    (:func:`scorable`).  Without an origin the status is ``no_state``.
+
+    While a vacation is active the plan is made with the three-node model of *vacation_model*
+    when ``vacation.model`` selects it (ADR-0011, :func:`planning_model`): its own observer state
+    and inputs, the same MILP, comfort, horizon and valves.  ``origin`` stays the two-state
+    model's (the scoring and the gate read it); ``planning_model`` records which model planned."""
     if not 1 <= min_observer_slots <= WARMUP_SLOTS:
         raise ValueError(f"min_observer_slots must be in 1 to {WARMUP_SLOTS}")
     cfg = live_config(cfg)
@@ -770,6 +842,7 @@ def decide(
     if t0 is None or t0 + h > d.n or t0 < 1:
         raise ValueError(f"the live grid does not hold the horizon of {t0_at.isoformat()}")
     model = sp.prior.model(dict(model_rec["params"]))
+    planning = planning_model(vs, window, t0_at, vacation_model)
     hi = t0 + h
     outdoor = outdoor_series(d)
     # horizon outdoor: the issued forecast, else the last reading held
@@ -818,9 +891,12 @@ def decide(
             "dhw_source": dhw_source,
             "dhw_slots": [int(i) for i in np.flatnonzero(horizon_dhw)],
             "room_guard": inputs.room_guard,
-            "vacation": vacation.view(read, t0_at, guard_c=vs.guard_c),
+            "vacation": vacation.view(
+                read, t0_at, guard_c=vs.guard_c, planning_model=planning["name"]
+            ),
             "heat_pump_telemetry": inputs.heat_pump_telemetry,
         },
+        "planning_model": planning,
     }
     levels = mpc_replay.comfort_levels(model.rooms, cfg, comfort)
     return_minimum = np.zeros(len(model.rooms))
@@ -831,6 +907,7 @@ def decide(
             t0_at,
             guard_c=vs.guard_c,
             return_minimum=dict(zip(model.rooms, return_minimum.tolist(), strict=True)),
+            planning_model=planning["name"],
         )
     from_helpers = {k: sorted(v) for k, v in (comfort or {}).items() if v and k != "window"}
     if levels.window.from_helper:  # the window helpers that passed the window checks
@@ -876,6 +953,16 @@ def decide(
             "valve_setpoints": inp["valve_setpoints"],
         }
     )
+    if planning["name"] == walls.MODEL_NAME:
+        assert vacation_model is not None and vacation_model.state is not None
+        vm = vacation_model
+        extra = walls.extra_columns(vm.p_el[t0:hi], vm.occupied[t0:hi], ctx.diurnal[t0:hi])
+        inp = {
+            **inp,
+            "model": vm.prior.model(sp.prior.cap, sp.prior.rooms),
+            "x0": np.array(vm.state.x, float),
+            "ex": replace(inp["ex"], diurnal=extra),
+        }
     plan_rec = mpc_replay.run_decision(ctx, t0, accuracy=False, per_slot=True, inp=inp)
     assert plan_rec is not None
     plan_rec.pop("t0", None)
@@ -891,6 +978,7 @@ def decide(
             guard_c=vs.guard_c,
             recovery=recovery,
             return_minimum=dict(zip(model.rooms, return_minimum.tolist(), strict=True)),
+            planning_model=planning["name"],
         )
     return rec
 

@@ -46,12 +46,14 @@ import numpy as np
 
 from battery_optimizer import extract_prom
 from battery_optimizer.climate import (
+    b2d,
     hp_telemetry,
     plan_export,
     room_guard,
     shadow,
     shadow_gates,
     vacation,
+    walls,
 )
 from battery_optimizer.climate.config import ClimateConfig, load_climate_config
 from battery_optimizer.climate.data import SITE_FILE, Site, load_site
@@ -82,6 +84,8 @@ SampleSource = Callable[[datetime], Mapping[str, RawSeries]]
 
 #: How far back the job and the report read their small records (scores, days, models).
 RECORDS_SINCE = date(2026, 10, 1)
+#: The three-node observer's persisted state (ADR-0011), overwritten every decision.
+WALLS_STATE_FILE = Path("service") / "v1" / "climate_walls_observer.json"
 
 
 class PrometheusClimateSamples:
@@ -197,6 +201,7 @@ class ClimateShadowJob:
         plan_settings: PlanSettings | None = None,
         metrics: Any = None,
         redecide_foreign: bool = False,
+        walls_prior: walls.WallsPrior | None = None,
     ) -> None:
         check_configs(climate_config, mpc_config)
         if tuple(climate_config.comfort.rooms) != shadow_gates.GATE_ROOMS:
@@ -252,6 +257,11 @@ class ClimateShadowJob:
         #: The heat-pump telemetry at the last decision (:func:`.hp_telemetry.summary`), ``None``
         #: when the check is off or no decision has read it yet.
         self.heat_pump_telemetry: dict[str, Any] | None = None
+        #: The three-node vacation model (ADR-0011): its prior, and its observer's state at the
+        #: last decision (persisted in :data:`WALLS_STATE_FILE`, propagated across a gap).
+        self.walls_prior = walls_prior
+        self.walls_state: walls.ObserverState | None = None
+        self.walls_error: str | None = None
         self._loaded = False
 
     # ------------------------------------------------------------------ schedule
@@ -318,6 +328,10 @@ class ClimateShadowJob:
                 self.queue[rec["t0"]] = rec
         if newest is not None:  # a restart inside a plan's validity keeps serving it
             self._publish(newest, own=False)
+        if self.walls_prior is not None:
+            self.walls_state = walls.load_state(
+                self.data_dir / WALLS_STATE_FILE, self.walls_prior.prior_id
+            )
         self._loaded = True
 
     def _publish(self, rec: Mapping[str, Any], *, own: bool) -> None:
@@ -429,6 +443,7 @@ class ClimateShadowJob:
                 comfort=shadow.comfort_helper_levels(series, t0),
                 vacation_settings=self.settings.vacation,
                 min_observer_slots=self.settings.live_min_observer_slots,
+                vacation_model=self._walls(series, d_in, t0, inputs.vacation),
             )
         except Exception as exc:  # noqa: BLE001 - recorded, counted, retried next hour
             log.exception("climate shadow decision at %s failed", key)
@@ -475,6 +490,57 @@ class ClimateShadowJob:
             "at": now,
         }
         return summary
+
+    def _walls(
+        self,
+        series: Mapping[str, RawSeries],
+        d,
+        t0: datetime,
+        read: vacation.VacationRead | None,
+    ) -> shadow.VacationModel | None:
+        """Advance the three-node observer to *t0* on the decision's data (every decision, so it
+        is warm when a vacation starts), persist it and return the vacation model's inputs.  A
+        failure is logged and recorded as the model's ``error``: the current model plans."""
+        prior = self.walls_prior
+        if prior is None:
+            return None
+        try:
+            step_us = 900_000_000
+            i0 = int(np.searchsorted(d.starts_us, int(t0.timestamp() * 1e6)))
+            edges = np.r_[d.starts_us, d.starts_us[-1] + step_us]
+            p_el = walls.gain_history(series, edges)
+            p_el[i0:] = np.nan
+            windows = [
+                (int(a.timestamp() * 1e6), int(b.timestamp() * 1e6))
+                for a, b in self.vacations.items()
+            ]
+            if read is not None and read.window is not None:
+                w = read.window
+                windows.append((int(w.start.timestamp() * 1e6), int(w.end.timestamp() * 1e6)))
+            occ = walls.occupancy(d.starts_us, windows)
+            hours = d.local_hour.astype(np.int64)
+            p_el[i0:] = walls.gain_forecast(
+                p_el[:i0], occ[:i0], hours[:i0], occ[i0:], hours[i0:], prior.gain_default_kw
+            )
+            p_el = np.where(np.isfinite(p_el), p_el, prior.gain_default_kw)
+            hour_frac, weekend = b2d.slot_calendar(d)
+            diurnal = b2d.diurnal_matrix(hour_frac, weekend, self.cfg.model.diurnal_harmonics)
+            w_in = shadow.walls_observer_inputs(d, diurnal[:, : prior.n_diurnal], p_el, occ)
+            w_in = shadow.bridge_outages(w_in, d.cooling, i0)
+            _xs, _age, state = prior.observer().run(
+                self.walls_state, d.starts_us[:i0], w_in[:i0], d.t_air[:i0]
+            )
+            self.walls_state = state
+            self.walls_error = None
+            if state is not None:
+                walls.save_state(self.data_dir / WALLS_STATE_FILE, state, prior.prior_id)
+            return shadow.VacationModel(prior, state, p_el, occ)
+        except Exception as exc:  # noqa: BLE001 - the current model plans instead
+            log.exception("climate walls observer at %s failed", _iso(t0))
+            self.walls_error = f"{type(exc).__name__}: {exc}"[:200]
+            return shadow.VacationModel(
+                prior, None, np.zeros(d.n), np.ones(d.n), error="walls_error"
+            )
 
     def _telemetry(
         self, series: Mapping[str, RawSeries], start: datetime, end: datetime, t0: datetime
@@ -700,6 +766,19 @@ class ClimateShadowJob:
             "last_refit_at": self.refit_at,
             "refit_paused": self.refit_paused,
             "heat_pump_telemetry_age_s": (self.heat_pump_telemetry or {}).get("age_s"),
+            "walls": None
+            if self.walls_prior is None
+            else {
+                "prior_id": self.walls_prior.prior_id,
+                "model": self.settings.vacation.model,
+                "observer_at": None
+                if self.walls_state is None
+                else _iso(datetime.fromtimestamp(self.walls_state.t_us / 1e6, UTC)),
+                "observer_age_slots": None
+                if self.walls_state is None
+                else self.walls_state.age_slots,
+                "error": self.walls_error,
+            },
             "last": last,
             "queue": len(self.queue),
             "report": self.report,
@@ -750,13 +829,24 @@ def build_job(
         raise ValueError("climate_shadow.prior is not set")
     prior = shadow.load_prior(data_dir, s.prior)
     site = load_site(data_dir / SITE_FILE)
+    walls_prior = None
+    if s.vacation.enabled and s.vacation.walls_prior:
+        try:
+            walls_prior = walls.find_walls_prior(data_dir, s.vacation.walls_prior)
+            if walls_prior.n_diurnal != 4 * int(cfg.model.diurnal_harmonics):
+                raise ValueError("its diurnal gains differ from model.diurnal_harmonics")
+        except OSError, ValueError:  # vacations are planned by the current model then
+            log.exception("climate walls prior %s could not be loaded", s.vacation.walls_prior)
+            walls_prior = None
     if samples is None:
         if not config.prometheus.url:
             raise ValueError("the climate shadow needs BATTERY_OPTIMIZER_PROMETHEUS_URL")
         samples = PrometheusClimateSamples(
             base_url=config.prometheus.url,
             timeout_s=config.prometheus.timeout_s,
-            sources=shadow.live_sources(config.entities.get("price"), s.heat_pump_telemetry),
+            sources=shadow.live_sources(
+                config.entities.get("price"), s.heat_pump_telemetry, gain=walls_prior is not None
+            ),
             window=timedelta(days=int(cfg.model.reestimate.window_days) + 2),
         )
     return ClimateShadowJob(
@@ -771,4 +861,5 @@ def build_job(
         code_version=code_version,
         metrics=metrics,
         redecide_foreign=redecide_foreign,
+        walls_prior=walls_prior,
     )

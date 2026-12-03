@@ -485,6 +485,14 @@ climate_shadow:
       # A cancelled or rejected window (the owner editing the dates, one helper unknown) switches the
       # helper back on only after this many minutes; a new Return with the same Leave never does.
       debounce_minutes: 30
+    # The model that plans while a vacation is active (ADR-0011): air_slab_walls (three nodes:
+    # air, slab and a slow walls node, measured internal gains, the datasheet heat cap; needs
+    # walls_prior) or air_slab (the current model). Roll back with air_slab. Normal days and the
+    # gate always use the current model; the three-node observer runs continuously.
+    model: air_slab_walls
+    # Site-specific prior of the three-node model (analysis/v1/climate-walls/priors/<id> in the
+    # data dir, fitted by hack/vacation_thermal_fit.py). null: the current model plans.
+    walls_prior: null
   # Observer fast restart (ADR-0010 amendment 2026-12-03): after a data gap restarts the observer,
   # the LIVE decision plans again once the observer is this many 15-minute slots old (1 to 96).  Its
   # error decays by about 0.8 per slot: on 722 replayed restarts (2026-10 to 2026-12) the 24 h
