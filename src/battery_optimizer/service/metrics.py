@@ -164,6 +164,9 @@ class _RuntimeCollector(Collector):
             "Seconds since the load history was fetched",
             snap.get("history_age_s"),
         )
+        vac_load = snap.get("vacation_load")
+        if vac_load is not None:
+            yield from _vacation_load_families(vac_load)
         yield gauge(
             "terminal_value_eur_per_kwh",
             "EUR/DC-kWh value of end-of-horizon SOC used by the planner",
@@ -753,6 +756,42 @@ def _climate_plan_families(c: dict[str, Any]) -> Iterable[Metric]:
         for room, value in (c.get("vacation_return_shortfall") or {}).items():
             short.add_metric([room], float(value))
         yield short
+
+
+def _vacation_load_families(v: dict[str, Any]) -> Iterable[Metric]:
+    """The battery planner's empty-house load profile (ADR-0010 amendment 2026-12-03), from the
+    latest plan: which profile its forecast used (``none``: the normal forecast), how many slots."""
+    from .vacation_load import SOURCE_FALLBACK, SOURCE_RECORDED
+
+    plan = v.get("plan") or {}
+    profile = plan.get("profile") or {}
+    used = bool(plan.get("used"))
+    active = GaugeMetricFamily(
+        f"{PREFIX}_vacation_load_profile",
+        "1 for the load profile the latest plan's forecast used inside a vacation (none: the "
+        "normal forecast)",
+        labels=["source"],
+    )
+    for k in (SOURCE_RECORDED, SOURCE_FALLBACK):
+        active.add_metric([k], 1.0 if used and profile.get("source") == k else 0.0)
+    active.add_metric(["none"], 0.0 if used else 1.0)
+    yield active
+    slots = GaugeMetricFamily(
+        f"{PREFIX}_vacation_load_slots",
+        "Slots of the latest plan's forecast replaced by the empty-house profile",
+        labels=[],
+    )
+    slots.add_metric([], float(plan.get("slots") or 0))
+    yield slots
+    held = v.get("profile")
+    daily = GaugeMetricFamily(
+        f"{PREFIX}_vacation_load_profile_daily_kwh",
+        "Daily energy of the empty-house profile in hand (absent without one)",
+        labels=["source"],
+    )
+    if held:
+        daily.add_metric([str(held["source"])], float(held["daily_kwh"]))
+    yield daily
 
 
 def _climate_families(c: dict[str, Any]) -> Iterable[Metric]:

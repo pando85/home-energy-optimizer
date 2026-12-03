@@ -203,6 +203,25 @@ direct mode, steps of at least 1 K, once per 15 min, 10 s between writes to one 
 (the hysteresis band above is the one setting on the step). Keys,
 behaviour, metrics and the switch procedure: [service.md](service.md#live-climate-control-adr-0009).
 
+### Vacation load profile (`planning.vacation_load`)
+
+Inside an owner-set vacation window ([ADR-0010](adr/0010-vacation-mode.md)) the battery planner forecasts the
+house load from an empty-house profile instead of the 28-day mean. Needs `climate_shadow.enabled` and its
+`vacation` helpers (it reads the same window); without them nothing changes. Default on, no override needed.
+Behaviour, records and numbers: [battery-load-forecast](components/battery-load-forecast.md#vacation-load-profile-2026-12-03).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | true | false is the normal forecast everywhere (the plan record still says `disabled` inside a window) |
+| `warmup_hours` | 36 | From `ready_at` minus this to the Return the normal forecast runs (the heat pump's warm-up); also the cut of the recorded away slots |
+| `trim_start_hours` | 2 | Hours after Leave left out of the recorded profile |
+| `min_days` | 2 | Whole days of recorded away slots needed for the recorded profile (else the fallback) |
+| `max_age_days` | 180 | A recorded window that ended longer ago is not used |
+| `fallback_quantile` | 0.10 | Fallback: this quantile by local hour of the trailing 28-day history, below 1 |
+
+`hack/vacation_load_profile.py --prometheus-url <url> --window <leave> <return> [--replay]` replays a past
+window read-only (forecast error before and after, and with `--replay` the day-ahead battery plan).
+
 ### No recurring scheduler yet
 
 There is no recurring scheduler, cron job, or Kubernetes CronJob wired up for this toolkit yet.

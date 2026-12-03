@@ -31,6 +31,7 @@ A failure is counted, logged and recorded; it never touches the battery planner'
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -239,6 +240,9 @@ class ClimateShadowJob:
         #: Vacation windows seen (ADR-0010), start -> effective end (UTC), from the
         #: ``climate_vacations`` records: the weekly refit pauses while one overlaps its window.
         self.vacations: dict[datetime, datetime] = {}
+        #: The recorded ``ready_at`` of each window in :attr:`vacations` (start -> ready_at), for
+        #: the battery's empty-house load profile.
+        self.vacation_ready: dict[datetime, datetime] = {}
         #: The window of the previous run, to record a cancel or a change.
         self._vacation_last: vacation.VacationWindow | None = None
         #: Why the last due refit was not run (``vacation``), else ``None``.
@@ -292,6 +296,9 @@ class ClimateShadowJob:
                 continue
             self.vacations[start] = end
             ready = rec.get("ready_at")
+            if ready:
+                with contextlib.suppress(TypeError, ValueError):
+                    self.vacation_ready[start] = datetime.fromisoformat(ready)
             last = self._vacation_last
             if rec.get("closed"):
                 if last is not None and last.start == start:
@@ -504,6 +511,7 @@ class ClimateShadowJob:
         if last is not None and (window is None or window.key() != last.key()):
             end = max(last.start, min(last.end, now))
             self.vacations[last.start] = end
+            self.vacation_ready[last.start] = last.ready_at
             self._write(
                 "climate_vacations",
                 now,
@@ -517,6 +525,7 @@ class ClimateShadowJob:
             )
         if window is not None and (last is None or window.key() != last.key()):
             self.vacations[window.start] = window.end
+            self.vacation_ready[window.start] = window.ready_at
             self._write(
                 "climate_vacations",
                 now,
@@ -540,6 +549,19 @@ class ClimateShadowJob:
         if begun is not None and window.absent(now):
             v["recovery_start"] = _iso(begun)
             v["phase"] = "recovery"
+
+    def held_window(
+        self, read: vacation.VacationRead, now: datetime
+    ) -> vacation.VacationWindow | None:
+        """The valid window of *read*, or the last one while the helpers are unavailable (what the
+        decision itself holds, so the battery side follows the same window)."""
+        return vacation.hold_last(read, self._vacation_last, now).window
+
+    def recorded_windows(self) -> list[tuple[datetime, datetime, datetime | None]]:
+        """``(start, end, ready_at)`` of every recorded window (``end`` is the effective one: a
+        window cancelled early ends when it was cancelled).  A snapshot, safe to read from the
+        loop while a run appends."""
+        return [(s, e, self.vacation_ready.get(s)) for s, e in list(self.vacations.items())]
 
     def vacation_recovery(self, window: vacation.VacationWindow | None) -> datetime | None:
         """The warm-up start of *window*: the one that has begun, else the latest plan's."""

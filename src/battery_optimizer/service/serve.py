@@ -55,9 +55,10 @@ def build_service(
     probe.unlink()
 
     fetcher = None
+    absence_fetcher = None
     grid_energy = config.entities.get("grid_energy")
     if config.prometheus.url and grid_energy:
-        fetcher = PrometheusHistory(
+        history = PrometheusHistory(
             base_url=config.prometheus.url,
             timeout_s=config.prometheus.timeout_s,
             tz=config.tz,
@@ -70,7 +71,9 @@ def build_service(
                 config.source_path, config.overrides_path
             ).commissioned_at,
             interval_seconds=config.planning.interval_seconds,
-        ).fetch
+        )
+        fetcher = history.fetch
+        absence_fetcher = history.fetch_intervals
 
     from battery_optimizer.manifest import code_version
 
@@ -82,6 +85,7 @@ def build_service(
         clock=SystemClock(),
         code_version=code_version(),
         history_fetcher=fetcher,
+        absence_fetcher=absence_fetcher,
     )
     return service, config
 
