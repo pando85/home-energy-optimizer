@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.22.0](https://github.com/pando85/home-energy-optimizer/tree/v0.22.0) - 2026-12-03
+
+### Added
+
+- climate: Restart the observer fast and hold on stale heat-pump telemetry ([c91447d](https://github.com/pando85/home-energy-optimizer/commit/c91447db13b5635be176830b61c3de39c673fadb))
+
+### Fixed
+
+- climate: Hold the vacation return comfort firmly and expose its shortfall ([cd0f0d4](https://github.com/pando85/home-energy-optimizer/commit/cd0f0d4e25d0375912300644a6531602536bb05b))
+- climate: Plan the valve cap on the measured thermostat setpoints ([acfa8a9](https://github.com/pando85/home-energy-optimizer/commit/acfa8a9c86882ed009d975c9eb51adabd8ff3b2e))
+
+### Documentation
+
+- components: Record first vacation and GoHeishaMon telemetry outage ([78bb1b4](https://github.com/pando85/home-energy-optimizer/commit/78bb1b4c60b622df3bdd6f0a153a7777e3a21ad5))
+- components: Correct the first vacation telemetry outage record ([44413b1](https://github.com/pando85/home-energy-optimizer/commit/44413b162801d3cd76632a2fc834f91922e6dcfb))
+
+### Build
+
+- deps: Lock file maintenance ([be0aa30](https://github.com/pando85/home-energy-optimizer/commit/be0aa30c341a26dacd488f3a7844ee05d8a13fe9))
+
+### Chore
+
+- deps: Update python:3.14-slim docker digest to f57c4c2 ([8f054f3](https://github.com/pando85/home-energy-optimizer/commit/8f054f341bc9b4828cd09a9a2a5f7e49e33a22af))
+- deps: Update uv to v0.13.10 ([983eafe](https://github.com/pando85/home-energy-optimizer/commit/983eafe6920032c112bb9f97090c7e5baa0d01e1))
+- deps: Update github-actions ([c424a2a](https://github.com/pando85/home-energy-optimizer/commit/c424a2a25a614566029993c534966e16c149f789))
+- deps: Update pre-commit hook astral-sh/ruff-pre-commit to v0.17.6 ([c3d30cc](https://github.com/pando85/home-energy-optimizer/commit/c3d30cc14ac8b5a92c8f6c9f1324f5133ca3d6c6))
+- deps: Update pre-commit hook renovatebot/pre-commit-hooks to v44.264.1 ([2f7ce0b](https://github.com/pando85/home-energy-optimizer/commit/2f7ce0b44f82b085975ac3026015715ffbae42d9))
+
 ## [v0.21.0](https://github.com/pando85/home-energy-optimizer/tree/v0.21.0) - 2026-11-23
 
 ### Added
