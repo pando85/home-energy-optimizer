@@ -176,6 +176,7 @@ NO_VACATION: dict[str, Any] = {
     "recovery_start": None,
     "guard_c": None,
     "invalid_reason": None,
+    "return_minimum_c": None,
 }
 
 

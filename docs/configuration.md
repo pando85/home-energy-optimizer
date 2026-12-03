@@ -158,6 +158,7 @@ ops: [shadow service](service.md#climate-shadow-track-b2).
 | `ready_margin_minutes` | `120` (0 to 720) | The return comfort applies from `end` minus this (`ready_at`) |
 | `lookahead_hours` | `48` (24 to 66) | A decision plans to `end + 6 h` (at most 72 h) once `ready_at` is this close; before it, no usable plan is a vacation hold (heating off), not the safe state |
 | `max_days` | `60` (at most 366) | A longer window is rejected (`too_long`) |
+| `return_penalty_factor` | `10` (1 to 1000) | The comfort penalty of the slots from `ready_at` to Return (the return comfort) is this many times the normal one. Soft, so never infeasible; 1 is the plain penalty ([ADR-0010 amendment 2026-12-03](adr/0010-vacation-mode.md#amendment-2026-12-03-return-target)) |
 
 ### Live climate control (`climate_actuation`)
 

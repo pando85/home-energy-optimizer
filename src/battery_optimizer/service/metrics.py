@@ -744,6 +744,15 @@ def _climate_plan_families(c: dict[str, Any]) -> Iterable[Metric]:
         for k in INVALID_REASONS:
             invalid.add_metric([k], 1.0 if k == vac.get("invalid_reason") else 0.0)
         yield invalid
+        short = GaugeMetricFamily(
+            f"{PREFIX}_climate_vacation_return_shortfall_kelvin",
+            "Per comfort room in phase ready: how far the measured room is below the return "
+            "comfort (K, 0 when met); 0 in every other phase (ADR-0010)",
+            labels=["room"],
+        )
+        for room, value in (c.get("vacation_return_shortfall") or {}).items():
+            short.add_metric([room], float(value))
+        yield short
 
 
 def _climate_families(c: dict[str, Any]) -> Iterable[Metric]:

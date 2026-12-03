@@ -1193,6 +1193,7 @@ _VACATION_KEYS = (
     "ready_margin_minutes",
     "lookahead_hours",
     "max_days",
+    "return_penalty_factor",
 )
 _SPIKE_GUARD_KEYS = (
     "enabled",
@@ -1259,6 +1260,11 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
     max_days = _int(raw.get("max_days", d.max_days), f"{name}.max_days")
     if max_days > 366:
         raise ValueError(f"service config: {name}.max_days must be at most 366")
+    factor = _positive(
+        raw.get("return_penalty_factor", d.return_penalty_factor), f"{name}.return_penalty_factor"
+    )
+    if not 1.0 <= factor <= 1000.0:
+        raise ValueError(f"service config: {name}.return_penalty_factor must be in 1 to 1000")
     return VacationSettings(
         enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
         start_entity=entities["start_entity"],
@@ -1267,6 +1273,7 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
         ready_margin_minutes=margin,
         lookahead_hours=lookahead,
         max_days=max_days,
+        return_penalty_factor=factor,
     )
 
 

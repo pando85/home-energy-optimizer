@@ -415,6 +415,7 @@ ID, price, timestamp or household reading is a label.
 | `climate_plan_served_total` | counter | `endpoint` (`plan`, `summary`), `result` (`ok`, `unavailable`) |
 | `climate_vacation_phase` | gauge 0/1 (state set; [ADR-0010](adr/0010-vacation-mode.md), from the helpers at scrape time) | `phase` (`none`, `scheduled`, `away`, `recovery`, `ready`) |
 | `climate_vacation_invalid` | gauge 0/1: both helpers hold a value and the window is rejected (**alert**); all 0 when valid, empty (the cancel: start equals end) or over | `reason` (`unparseable`, `end_before_start`, `too_long`) |
+| `climate_vacation_return_shortfall_kelvin` | gauge: in phase `ready`, `max(0, return comfort - measured room temperature)` per comfort room (the late-warm-up alert); 0 in every other phase; **no sample** for a room without a usable thermostat reading or without a known return comfort. Thermostats are tracked only with `climate_actuation.mode` `dry_run` or `live` | `room` |
 | `climate_shadow_rmse_kelvin`, `climate_shadow_skill_ratio`, `climate_shadow_abs_bias_kelvin`, `climate_shadow_origins` | gauge | `window` (`legacy`, `new`), `horizon` (`1h`, `6h`, `12h`, `24h`) |
 | `climate_shadow_daily_heat_mdape_ratio`, `climate_shadow_valid_weeks`, `climate_shadow_top_offset_share_ratio` | gauge | `window` |
 | `climate_shadow_gate` | gauge 0/1 (state set) | `window`, `criterion` (the six of the preregistration and `verdict`), `status` (`PASS`, `FAIL`, `UNDETERMINED`) |
@@ -1608,11 +1609,15 @@ The owner sets **Leave** and **Return** (`climate_shadow.vacation`, two `input_d
 [configuration](configuration.md#climate-shadow-of-the-resident-service)). With `ready_at = Return - 2 h`:
 
 - **Decision.** Slots ending in `[Leave, ready_at)` have no comfort minimum but the guard (12 degC); slots ending
-  in `[ready_at, Return)` carry the normal schedule's minimum at Return; the valve model keeps the normal
+  in `[ready_at, Return]` carry the **return comfort** (per room, the day minimum when Return is inside or at
+  either edge of the day window, else the floor; `inputs.vacation.return_minimum_c`), with the comfort penalty
+  multiplied by `return_penalty_factor` (10; soft, never infeasible); the valve model keeps the normal
   setpoints (thermostats are not touched). A horizon that ends inside the absence has no terminal term. Once
   `ready_at` is within `lookahead_hours` (48) the decision plans to Return + 6 h (at most 72 h; the record keeps
   every slot and `horizon_hours`). Scoring still reads the first 24 h. Solve time measured on the synthetic
-  house of the tests with the committed solver settings: one MILP solve at most 3.6 s at 72 h (20 s limit).
+  house of the tests with the committed solver settings: one MILP solve at most 4 s at the default longest horizon
+  (56 h; 20 s limit), unchanged by the penalty factor
+  ([ADR-0010 amendment](adr/0010-vacation-mode.md#amendment-2026-12-03-return-target)).
 - **Actuator.** In `[Leave, ready_at)` every room's floor is the guard (`guard_override_rooms`). In
   `[Leave, ready_at - lookahead_hours)` a fallback caused by the plan is a **vacation hold**: heating off
   (`DHW`), the guard still forced, the heartbeat continues, `vacation_fallbacks_total` counts it and

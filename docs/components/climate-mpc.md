@@ -15,7 +15,7 @@ switches it live). Owner: this repository (`climate/mpc*.py`, `b2d.py`,
 
 - **MILP** (`climate/mpc.py`, HiGHS): one binary per slot and water level (curve plus 0 to +6 K,
   integer, 20 to 35 degC); minimises the COP electricity of the level plus a start penalty. Comfort
-  minimums are soft (20 kWh-eq per Kh) at the slot end; no heat where every modelled valve is shut.
+  minimums are soft (20 kWh-eq per Kh, a vacation's return comfort 10 times that) at the slot end; no heat where every modelled valve is shut.
   Minimum on 30 min; minimum off 20 min is 2 slots, so **effectively 30 min**. Starts and limits count
   space heating only (DHW transparent); stored heat is valued at the end. Heat per level comes from the
   heat table along a reference (free-running house, then three re-linearisations; best iterate kept).
@@ -113,8 +113,12 @@ model: no recalibration trigger and no component goes `stale` for them (they are
 
 **Vacation mode** ([ADR-0010](../adr/0010-vacation-mode.md), v1) changes the live schedule only inside an owner-set
 window: no comfort minimum while the house is empty (the 12 degC guard), the return comfort from Return minus 2 h, a
-horizon up to 72 h near the return and no terminal term while the horizon ends in the absence. Outside a window the
-MILP and its inputs are unchanged (tested), so it is no recalibration trigger. **A vacation is a plant regime of its
+horizon up to 72 h near the return and no terminal term while the horizon ends in the absence. Since 2026-12-03 the
+return comfort is the day minimum for a Return inside or at either edge of the day window (the first Return, at the
+window's end, was asked for the floor only) and its slots carry a comfort penalty `return_penalty_factor` (10) times
+the normal one, a per-slot weight on the soft slack (`MpcProblem.penalty_weight`; `inputs.vacation.return_minimum_c`,
+gauge `climate_vacation_return_shortfall_kelvin`). Outside a window the MILP and its inputs are unchanged (tested),
+so it is no recalibration trigger. **A vacation is a plant regime of its
 own** (no occupancy gains): its decisions carry `inputs.vacation` and its scores `vacation_phase`, the weekly refit
 pauses while one is in its window, and the gate must leave those days out (a declared deviation, open). The model
 keeps `q0` and the diurnal gain of an occupied house in v1, so it predicts the empty house warm and the warm-up late:
