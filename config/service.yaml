@@ -442,8 +442,6 @@ climate_shadow:
     # "done"} for today only (start/end null once the window is over), or {"done"} alone.
     # Today's slots follow it; other slots, a stale or unreadable plan: yesterday's DHW slots.
     dhw_plan: input_text.comfort_dhw_plan
-    # Away (design section 5): every room at 21.5 degC.
-    away: input_boolean.comfort_away
     # The owner's mode select, options exactly off / shadow / live (input_select, created by the
     # homelab).  Read only, like the battery kill switch; absent or unreadable: optimizer_mode.
     mode: input_select.climate_optimizer_mode

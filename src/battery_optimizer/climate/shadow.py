@@ -23,8 +23,8 @@ Data path (the same definitions as the B1 replay, :mod:`.mpc_replay`):
   ``perfect`` series replaced by a real forecast), else the last reading held; the DHW mask of
   today's slots is the comfort controller's plan (``input_text.comfort_dhw_plan``, see
   :func:`parse_dhw_plan`) and every other slot, or every slot without a plan for today, repeats
-  yesterday's measured DHW slots; setpoints follow the design schedule with optimum start (and
-  away); the run in progress comes from the measured slots before the decision.
+  yesterday's measured DHW slots; setpoints follow the design schedule with optimum start; the
+  run in progress comes from the measured slots before the decision.
 
 Scoring (:func:`score`), once the local day holding the last horizon slot is complete.  The
 **gate prediction** (preregistration amendment of 2026-10-31) is the model's comfort-room mean
@@ -655,7 +655,6 @@ class LiveInputs:
     regime: str
     regime_state: str | None = None
     dhw_plan: str | None = None
-    away: bool | None = None
     forecast: Mapping[str, Any] | None = None
     #: The spike guard's audit (:func:`.room_guard.audit`), ``None`` when it is off.
     room_guard: Mapping[str, Any] | None = None
@@ -818,7 +817,6 @@ def decide(
             "t_out": _round(horizon_t_out, 2),
             "dhw_source": dhw_source,
             "dhw_slots": [int(i) for i in np.flatnonzero(horizon_dhw)],
-            "away": inputs.away,
             "room_guard": inputs.room_guard,
             "vacation": vacation.view(read, t0_at, guard_c=vs.guard_c),
             "heat_pump_telemetry": inputs.heat_pump_telemetry,
@@ -860,13 +858,6 @@ def decide(
     if inp is None:
         rec["status"] = "no_inputs" if "origin" in rec else "no_state"
         return rec
-    if inputs.away:
-        floor = levels.floor[:, None]
-        away_sp = floor + float(cfg.comfort.setpoint_margin_k)
-        inp["ex"] = replace(
-            inp["ex"], setpoints=np.broadcast_to(away_sp, inp["ex"].setpoints.shape).copy()
-        )
-        inp["minimum"] = np.broadcast_to(floor, inp["minimum"].shape).copy()
     if window is not None:
         slot_ends = [
             datetime.fromtimestamp((int(u) + STEP_US) / 1e6, tz=UTC) for u in d.starts_us[t0:hi]

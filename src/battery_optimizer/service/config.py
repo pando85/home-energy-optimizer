@@ -357,7 +357,6 @@ class ClimateShadowSettings:
     go_live: date | None = None
     regime_entity: str | None = "input_boolean.comfort_control_enable"
     dhw_plan_entity: str | None = "input_text.comfort_dhw_plan"
-    away_entity: str | None = "input_boolean.comfort_away"
     #: The owner's mode select (read only): ``off`` / ``shadow`` / ``live`` (ADR-0008, proposed).
     mode_entity: str | None = "input_select.climate_optimizer_mode"
     #: The advisory ClimatePlan export's mode when the helper is missing, unavailable or garbage.
@@ -383,7 +382,6 @@ class ClimateShadowSettings:
             for e in (
                 self.regime_entity,
                 self.dhw_plan_entity,
-                self.away_entity,
                 self.mode_entity,
                 *self.vacation.entities(),
             )
@@ -1313,13 +1311,12 @@ def _parse_climate_shadow(raw: Mapping[str, Any]) -> ClimateShadowSettings:
     _keys(raw, "climate_shadow", _CLIMATE_SHADOW_KEYS)
     name = "climate_shadow"
     ents = _section(raw, "entities")
-    _keys(ents, f"{name}.entities", ("regime", "dhw_plan", "away", "mode"))
+    _keys(ents, f"{name}.entities", ("regime", "dhw_plan", "mode"))
     entities: dict[str, str | None] = {}
     defaults = ClimateShadowSettings()
     for key, default in (
         ("regime", defaults.regime_entity),
         ("dhw_plan", defaults.dhw_plan_entity),
-        ("away", defaults.away_entity),
         ("mode", defaults.mode_entity),
     ):
         value = ents.get(key, default)
@@ -1386,7 +1383,6 @@ def _parse_climate_shadow(raw: Mapping[str, Any]) -> ClimateShadowSettings:
         go_live=go_live,
         regime_entity=entities["regime"],
         dhw_plan_entity=entities["dhw_plan"],
-        away_entity=entities["away"],
         mode_entity=entities["mode"],
         optimizer_mode=mode,
         plan_ttl_minutes=ttl,

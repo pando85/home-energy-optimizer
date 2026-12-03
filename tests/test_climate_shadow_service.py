@@ -302,7 +302,7 @@ def test_regime_inputs_from_the_store(tmp_path):
         assert service.climate_inputs(RUN_AT).regime == "unknown"  # HA never synced
         service.ha.stats.synced = True
         inputs = service.climate_inputs(RUN_AT)
-        assert (inputs.regime, inputs.dhw_plan, inputs.away) == ("legacy", None, None)
+        assert (inputs.regime, inputs.dhw_plan) == ("legacy", None)
         service.store.apply(entity_state(REGIME, "off", MIDNIGHT))
         service.store.apply(entity_state(DHW_PLAN, "unknown", MIDNIGHT))
         inputs = service.climate_inputs(RUN_AT)
@@ -494,7 +494,7 @@ def test_the_committed_config_keeps_the_job_off_with_placeholder_entities():
     s = config.climate_shadow
     assert not s.enabled and s.prior is None and s.go_live is None
     assert s.regime_entity == REGIME and s.dhw_plan_entity == DHW_PLAN
-    assert s.away_entity == "input_boolean.comfort_away"
+    assert not hasattr(s, "away_entity")  # comfort_away is retired (ADR-0010)
     raw = yaml.safe_load((REPO / "config" / "service.yaml").read_text())
     assert set(raw["climate_shadow"]) <= set(
         __import__("battery_optimizer.service.config", fromlist=["x"])._CLIMATE_SHADOW_KEYS

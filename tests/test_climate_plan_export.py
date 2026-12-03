@@ -34,7 +34,6 @@ def decision() -> dict:
     sp = prior()
     inputs = shadow.LiveInputs(
         regime="comfort",
-        away=False,
         dhw_plan=(
             '{"day":"2026-11-16","start":"2026-11-16T11:00:00+01:00",'
             '"end":"2026-11-16T12:00:00+01:00","forced":true,"target_written":true,"done":null}'
@@ -124,7 +123,8 @@ def test_the_slots_are_what_the_mpc_planned(plan, decision):
         "day_min_from_helper": False,
     }
     assert plan["inputs"]["comfort"]["hall_kitchen"]["day_min_c"] == 23.5
-    assert plan["inputs"]["weather"] == "forecast" and plan["inputs"]["away"] is False
+    assert plan["inputs"]["weather"] == "forecast"
+    assert plan["inputs"]["away"] is None  # deprecated, always null
 
 
 def test_the_plan_is_deterministic_and_its_id_follows_its_content(decision, plan):

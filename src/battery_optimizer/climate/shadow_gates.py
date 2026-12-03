@@ -29,6 +29,11 @@ window's median daily heat.  The action is the replayed permission in the legacy
 **measured space-heating run** in the comfort regime (the rule is retired), a weaker test.
 
 The plan-versus-rule electricity ratio is **descriptive only** and grants nothing.
+
+**Vacation days are left out** (declared deviation 2 of the preregistration, 2026-12-03): the local
+days from the Leave day to the Return day inclusive of every recorded vacation window
+(``climate_vacations``; :func:`vacation_days`) are neither valid heating days nor origins of any
+window, so they enter no comfort, energy or error score.  The days are listed in the report.
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
 import numpy as np
@@ -53,6 +58,7 @@ __all__ = [
     "evaluate",
     "find_go_live",
     "render_markdown",
+    "vacation_days",
     "window_of",
 ]
 
@@ -114,6 +120,22 @@ def window_of(day: date, regime: str | None, go_live: date | None) -> str | None
     if day >= go_live + timedelta(days=SETTLING_DAYS):
         return "new" if regime == "comfort" else None
     return None
+
+
+def vacation_days(windows: Iterable[tuple[datetime, datetime]], tz: tzinfo) -> frozenset[date]:
+    """The local days of *tz* overlapping the recorded vacation windows ``(start, end)``, the Leave
+    day to the Return day inclusive.  *end* is the effective end (a cancelled window is closed at
+    the cancel).  A window that never began (``end <= start``, cancelled before its Leave) has no
+    day."""
+    days: set[date] = set()
+    for start, end in windows:
+        if end <= start:
+            continue
+        day, last = start.astimezone(tz).date(), end.astimezone(tz).date()
+        while day <= last:
+            days.add(day)
+            day += timedelta(days=1)
+    return frozenset(days)
 
 
 def _day_regime(record: Mapping[str, Any]) -> str | None:
@@ -213,9 +235,12 @@ def evaluate(
     go_live: date | None = None,
     prior_id: str | None = None,
     mpc_config_sha256: str | None = None,
+    vacation_days: Iterable[date] = (),
 ) -> dict[str, Any]:
     """The gate report of both windows from the score and day records of one lineage (*prior_id*
-    and *mpc_config_sha256*; ``None`` keeps any)."""
+    and *mpc_config_sha256*; ``None`` keeps any).  The local days in *vacation_days*
+    (:func:`vacation_days`) are left out of every score."""
+    skip = frozenset(vacation_days)
     every = list(scores)
     lineages = Counter(f"{r.get('prior_id')}/{str(r.get('mpc_config_sha256'))[:12]}" for r in every)
     scores = [
@@ -236,6 +261,7 @@ def evaluate(
         "lineage": {"prior_id": prior_id, "mpc_config_sha256": mpc_config_sha256},
         "lineages": dict(sorted(lineages.items())),
         "gate_rooms": list(GATE_ROOMS),
+        "vacation_days_excluded": sorted(d.isoformat() for d in skip),
         "settling_days": SETTLING_DAYS,
         "season_end": SEASON_END.isoformat(),
         "min_valid_days": MIN_VALID_DAYS,
@@ -247,13 +273,15 @@ def evaluate(
             d
             for d, rec in latest.items()
             if rec.get("valid_heating_day")
+            and date.fromisoformat(d) not in skip
             and window_of(date.fromisoformat(d), _day_regime(rec), live) == w
         )
         valid_set = set(valid)
         in_window = [
             r
             for r in scores
-            if window_of(date.fromisoformat(r["local_day"]), r.get("regime"), live) == w
+            if date.fromisoformat(r["local_day"]) not in skip
+            and window_of(date.fromisoformat(r["local_day"]), r.get("regime"), live) == w
         ]
         rows = [r for r in in_window if r["local_day"] in valid_set]
         horizons = {f"{hh}h": _horizon_stats(rows, hh) for hh in REPORT_HORIZONS}
@@ -310,6 +338,8 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "heating days",
         f"- room-mean: {', '.join(report['gate_rooms'])} (t_air, zero offset); prediction driven "
         "by the measured heat and outdoor temperature",
+        f"- vacation days left out (preregistration, declared deviation 2): "
+        f"{', '.join(report['vacation_days_excluded']) or 'none'}",
         f"- lineage: prior {report['lineage']['prior_id'] or 'any'}, MPC config "
         f"{(report['lineage']['mpc_config_sha256'] or 'any')[:12]}; all records: "
         f"{report['lineages'] or 'none'}",

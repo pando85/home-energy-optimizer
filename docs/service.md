@@ -649,8 +649,8 @@ after the boundary (default 10, after the weather fetch at :05), on its own work
    permission). The decision's room readings first pass the **spike guard** (below), and its heat-pump signals
    are unknown where the unit's telemetry was stale (**telemetry freshness**, below); scoring, the refit and
    the day records read the raw readings. From Home Assistant, through the entity store only:
-   `entities.regime`, `entities.mode` (the owner's select), `entities.dhw_plan` and `entities.away`, each
-   optional, and the legacy toggle `climate_actuation.entities.legacy_enable`. The forecast is the newest record of the
+   `entities.regime`, `entities.mode` (the owner's select) and `entities.dhw_plan`, each
+   optional (`entities.away` was retired on 2026-12-03 with the `comfort_away` helper), and the legacy toggle `climate_actuation.entities.legacy_enable`. The forecast is the newest record of the
    [weather archive](#passive-archives) requested at or before `t0` and within
    `forecast_max_age_minutes` (so the fetch at :05 serves the next hour's decision).
 2. **Refit** (`every_days`, 7): `ua` and `q0` on the `window_days` (28) complete heating-month days
@@ -669,7 +669,7 @@ after the boundary (default 10, after the weather fetch at :05), on its own work
      today;
    - the design setpoints with optimum start (per room: its floor, and its day minimum where that is above
      the floor; helper values in effect at `t0` over the config's, held over the horizon, recorded in
-     `inputs.comfort`), or every room at its floor plus 0.5 K (21.5 degC by default) while `away` is on;
+     `inputs.comfort`);
    - the run in progress from the measured slots.
 4. **Score** each origin once the local day of its last horizon slot is complete (so the replayed permission
    of that day is known): open-loop room predictions at 1, 6, 12 and 24 h, and, for midnight origins, the
@@ -698,7 +698,7 @@ readiness or the battery planner.
 
 | Kind | One row per | Content |
 |---|---|---|
-| `climate_decisions` | run | `t0`, local day and hour, `midnight`, `regime` and the raw helper state, `prior_id`, `model_hash` and parameters, MPC config hash; `inputs` (weather source, forecast time and its offset from the last reading, horizon outdoor temperature, DHW source and slots, away, run in progress, setpoints per room and slot, `heat_pump_telemetry`: `age_s` at `t0`, `max_age_s`, `stale`, `stale_slots` of the last 48 h); `origin` (`x0`, observer age `age_slots`, `warm_start`); `plan` (status, every solve's status, time and gap, re-linearisation iterates, per slot on/off, water offset and target, open valve share, predicted room temperatures and electricity, the comfort deficit); `status` (`planned`, `plan_failed`, `no_state`, `no_inputs`, `error`) |
+| `climate_decisions` | run | `t0`, local day and hour, `midnight`, `regime` and the raw helper state, `prior_id`, `model_hash` and parameters, MPC config hash; `inputs` (weather source, forecast time and its offset from the last reading, horizon outdoor temperature, DHW source and slots, run in progress, setpoints per room and slot, `heat_pump_telemetry`: `age_s` at `t0`, `max_age_s`, `stale`, `stale_slots` of the last 48 h); `origin` (`x0`, observer age `age_slots`, `warm_start`); `plan` (status, every solve's status, time and gap, re-linearisation iterates, per slot on/off, water offset and target, open valve share, predicted room temperatures and electricity, the comfort deficit); `status` (`planned`, `plan_failed`, `no_state`, `no_inputs`, `error`) |
 | `climate_scores` | scored origin | `room_mean` per horizon (the gate): `heat`, `heat_plan_weather`, `persistence` errors in K of the comfort-room mean `t_air`; `design_rooms` (diagnostic: the four thermostat rooms with their prior-season offsets); `accuracy` (the B1 replay's open-loop block: `air`, `hall`, `air_q`, persistence, and `day` for midnight origins); the action used, regime, `prior_id`, `mpc_config_sha256` and a plan summary (status, solve time, heating and top-offset slots, midnight planned electricity) |
 | `climate_days` | completed local day with a decision | coverage of the gate rooms, heat-pump energy and outdoor series, space-heating slots, `valid_heating_day`, the regimes recorded that day |
 | `climate_models` | weekly refit | valid-from day, prior id, parameters, whether the window refitted, window days, model hash, config hashes |
@@ -728,6 +728,10 @@ the private store; no metric exposes one.
   (`shadow_gates.window_of`), so they are not scored; the legacy window ends with 2026-11-17 (the legacy records of the
   morning of 2026-11-18 are excluded with the rest of that day), and the new window starts on 2026-11-25 with
   `comfort` records only.
+- **Vacation days are left out** (declared deviation 2 of the preregistration, 2026-12-03): the local days from the
+  Leave day to the Return day inclusive of every `climate_vacations` window (its effective end when the owner
+  cancelled or changed it) are neither valid heating days nor origins, so they enter no score
+  (`shadow_gates.vacation_days`); the report lists them (`vacation_days_excluded`).
 - **Room-mean**: B0's three `comfort.rooms` (bedroom, hall_kitchen, office_t), the model's `t_air` with
   zero offset; persistence is the same mean held. Office A is excluded (server heat sink). The job refuses
   a `climate.yaml` with other comfort rooms. The four-room mean of design section 3 is a diagnostic.

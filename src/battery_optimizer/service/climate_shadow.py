@@ -15,7 +15,7 @@ Read-only, like the rest of the service.  Every ``replan_every_minutes`` of
 5. re-evaluates the preregistered gates for ``/metrics`` and ``/status``.
 
 Home Assistant is read through the service's entity store only (the comfort-control helper, the
-DHW plan helper and an optional away switch, each absent-tolerant), and the weather forecast is the
+DHW plan helper, each absent-tolerant), and the weather forecast is the
 newest record of the service's own passive archive.  Nothing here sends anything to Home
 Assistant; records land under ``<data_dir>/service/v1/climate_*`` (append-only).
 
@@ -458,6 +458,7 @@ class ClimateShadowJob:
             go_live=self.settings.go_live,
             prior_id=self.prior.prior_id,
             mpc_config_sha256=self.cfg.sha256,
+            vacation_days=shadow_gates.vacation_days(self.vacations.items(), self.tz),
         )
         self.last = {
             **summary,
