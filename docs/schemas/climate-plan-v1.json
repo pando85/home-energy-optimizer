@@ -178,6 +178,7 @@
         "t_fast_hours": {"type": ["number", "null"], "minimum": 0, "description": "Hours of the fastest warm-up to the return comfort (every non-DHW slot heated at the plan's highest water level); null when it does not reach the return comfort within a week (unreachable)."},
         "latest_start": {"oneOf": [{"$ref": "#/$defs/instant"}, {"type": "null"}], "description": "ready_at - factor * t_fast_hours; null when unreachable."},
         "slack_hours": {"type": ["number", "null"], "description": "latest_start - the decision's t0 (the summary: - the request time), hours; negative when late; null when unreachable (it never fits)."},
+        "margin_hours": {"type": ["number", "null"], "description": "(ready_at - the decision's t0) - t_fast_hours (the summary: from the request time), hours; factor 1: negative when even heating at full from now would reach the return comfort after ready_at; null when unreachable. Added after slack_hours: absent in an older record."},
         "reachable": {"type": "boolean"},
         "factor": {"type": "number", "minimum": 1, "description": "climate_shadow.vacation.recovery_factor."},
         "horizon_extended": {"type": "boolean", "description": "The horizon was extended to the return because the look-ahead would have begun after latest_start."},

@@ -18,8 +18,11 @@ service's decision records copied from the pod (``climate_decisions/date=*/*.jso
 
 ``recovery``
     Every hourly decision from ``--from`` (default Leave) to ``ready_at`` with the recovery check of
-    the ADR-0010 amendment 2026-12-03 (:func:`recovery_replay`): the slack series, the decisions
-    that extend the horizon or find the warm-up due now, the first that heats, the solve times.
+    the ADR-0010 amendment 2026-12-03 (:func:`recovery_replay`): the slack and margin series, the
+    decisions that extend the horizon or find the warm-up due now, the first that heats, the solve
+    times.  ``--model air_slab_walls --walls-prior <id>`` plans (and checks) with the three-node
+    vacation model of ADR-0011 (its gain series cached by ``hack/vacation_thermal_fit.py``);
+    the default is the two-state model.
 
 ``lookahead``
     The decisions of the 48 h look-ahead that never ran live (``ready_at - 48 h`` to the first
@@ -72,7 +75,7 @@ if str(_PROJECT / "hack") not in sys.path:
 import absence_analysis as aa  # noqa: E402
 
 from battery_optimizer import extract_prom  # noqa: E402
-from battery_optimizer.climate import b2d, fit, plant, shadow, vacation  # noqa: E402
+from battery_optimizer.climate import b2d, fit, plant, shadow, vacation, walls  # noqa: E402
 from battery_optimizer.climate.config import load_climate_config  # noqa: E402
 from battery_optimizer.climate.data import SITE_FILE, ClimateData, load_site  # noqa: E402
 from battery_optimizer.climate.mpc_config import load_mpc_config, override  # noqa: E402
@@ -384,13 +387,22 @@ def lookahead(
 
 
 def recovery_replay(
-    d, sp, cfg, decisions, window: vacation.VacationWindow, vs, first_at: datetime
+    d,
+    sp,
+    cfg,
+    decisions,
+    window: vacation.VacationWindow,
+    vs,
+    first_at: datetime,
+    vacation_model_at: Callable[[datetime], shadow.VacationModel] | None = None,
 ) -> dict[str, Any]:
     """Hourly decisions from *first_at* to ``ready_at`` with the recovery check (ADR-0010
     amendment 2026-12-03): each decision starts from the observer on the measured house (what the
     live check would have seen on the house's real trajectory, the telemetry gap bridged), with the
     recorded forecast (its last value held beyond it), helper levels and model parameters, the
-    live observer age (``live_min_observer_slots`` 8) and the measured valve setpoints."""
+    live observer age (``live_min_observer_slots`` 8) and the measured valve setpoints.
+    *vacation_model_at* gives the three-node model's inputs at a decision (``--model
+    air_slab_walls``): the plan and the check then simulate it."""
     c = override(cfg, ("comfort", "valve_setpoints"), "measured")
     read = vacation.VacationRead(window)
     rows: list[dict[str, Any]] = []
@@ -415,6 +427,7 @@ def recovery_replay(
                 comfort=_comfort(rec),
                 vacation_settings=vs,
                 min_observer_slots=8,
+                vacation_model=vacation_model_at(at) if vacation_model_at else None,
             )
         except ValueError as exc:  # the raw window ends before the horizon does
             rows.append({"t0": at.isoformat(), "status": "error", "error": str(exc)})
@@ -429,6 +442,8 @@ def recovery_replay(
                 "elapsed_s": round(elapsed, 2),
                 "solve_s_max": round(max((s["solve_s"] for s in solves), default=0.0), 2),
                 "solve_statuses": sorted({s["status"] for s in solves}),
+                "planning_model": dec["planning_model"]["name"],
+                "planning_reason": dec["planning_model"]["reason"],
                 "recovery_check": v.get("recovery_check"),
                 "recovery_start": v.get("recovery_start"),
                 "return_minimum_c": v.get("return_minimum_c"),
@@ -448,6 +463,8 @@ def recovery_replay(
         < datetime.fromisoformat(r["t0"]) + timedelta(hours=1)
     ]
     slack = [r["recovery_check"]["slack_hours"] for r in checks]
+    margin = [(r["t0"], r["recovery_check"].get("margin_hours")) for r in checks]
+    late = [t for t, m in margin if m is not None and m < 0]
     return {
         "rows": rows,
         "summary": {
@@ -458,6 +475,10 @@ def recovery_replay(
             "first_due_now": due[0] if due else None,
             "first_heating_now": heat_now[0] if heat_now else None,
             "min_slack_hours": min((x for x in slack if x is not None), default=None),
+            "min_margin_hours": min((m for _t, m in margin if m is not None), default=None),
+            "first_margin_negative": late[0] if late else None,
+            "unreachable": sum(1 for r in checks if r["recovery_check"]["reachable"] is False),
+            "planning_models": sorted({str(r.get("planning_model")) for r in checks}),
             "max_solve_s": max((r.get("solve_s_max", 0.0) for r in rows), default=None),
             "max_elapsed_s": max((r.get("elapsed_s", 0.0) for r in rows), default=None),
         },
@@ -469,6 +490,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("command", choices=("heat", "lookahead", "recovery"))
     ap.add_argument("--from", dest="first", default=None, help="recovery: first decision (UTC)")
     ap.add_argument("--recovery-factor", type=float, default=None, help="recovery: the factor")
+    ap.add_argument(
+        "--model",
+        choices=("air_slab", "air_slab_walls"),
+        default="air_slab",
+        help="recovery: the planning model (air_slab_walls needs --walls-prior)",
+    )
+    ap.add_argument("--walls-prior", default=None, help="recovery: the three-node prior id")
     ap.add_argument("--records", required=True, type=Path, help="copied climate_decisions")
     ap.add_argument("--prior", required=True)
     ap.add_argument("--start", required=True, help="first instant of the raw window (UTC)")
@@ -526,7 +554,31 @@ def main(argv: Sequence[str] | None = None) -> int:
             first = _utc(args.first) if args.first else leave
             if args.recovery_factor is not None:
                 vs = replace(vs, recovery_factor=args.recovery_factor)
-            report["recovery"] = recovery_replay(d, sp, cfg, decisions, window, vs, first)
+            vm_at = None
+            if args.model == "air_slab_walls":
+                if not args.walls_prior:
+                    ap.error("--model air_slab_walls needs --walls-prior")
+                import vacation_thermal_fit as vtf  # lazy: it imports this module
+
+                gain = vtf.fetch_gain(
+                    base_url,
+                    start,
+                    end,
+                    root / vtf.OUT_DIR / "raw" / f"gain-live-{start:%Y%m%dT%H}-{end:%Y%m%dT%H}.npz",
+                )
+                gain_series = vtf.gain_raw_series(gain)
+                prior = walls.find_walls_prior(root, args.walls_prior)
+                vs = replace(vs, walls_prior=prior.prior_id)
+                spans = [(int(leave.timestamp() * 1e6), int(ret.timestamp() * 1e6))]
+
+                def vm_at(at: datetime) -> shadow.VacationModel:
+                    return vtf.vacation_model_at(d, prior, gain_series, spans, at, cfg)
+            else:
+                vs = replace(vs, model="air_slab")
+            report["model"] = args.model
+            report["recovery"] = recovery_replay(
+                d, sp, cfg, decisions, window, vs, first, vacation_model_at=vm_at
+            )
     run_id = args.run_id or f"{args.command}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     path = root / OUT_DIR / f"{run_id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)

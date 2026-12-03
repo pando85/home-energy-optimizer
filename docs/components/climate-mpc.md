@@ -139,7 +139,7 @@ gauge `climate_vacation_return_shortfall_kelvin`). The **recovery check** of the
 simulates, at every decision in `[start, ready_at)`, the fastest warm-up with the plan's own model, observer state and
 inputs (every non-DHW slot at the top water level, the run logic on), and extends the horizon to the return (up to
 72 h) or makes the return comfort due at once when `ready_at - 1.5 t_fast` is too close (`inputs.vacation.recovery_check`,
-gauge `climate_vacation_recovery_slack_hours`); it simulates the model that plans (the three-node vacation model of ADR-0011 when it does).
+gauges `climate_vacation_recovery_slack_hours` for planning and `climate_vacation_recovery_margin_hours`, `ready_at - now - t_fast`, for the alert); it simulates the model that plans (the three-node vacation model of ADR-0011 when it does).
 Outside a window the MILP and its inputs are unchanged (tested),
 so it is no recalibration trigger. **A vacation is a plant regime of its
 own** (no occupancy gains): its decisions carry `inputs.vacation` and its scores `vacation_phase`, the weekly refit

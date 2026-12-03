@@ -562,30 +562,44 @@ Owner decision 2026-12-03 (the first item of [After the first vacation](#after-t
    mechanism: no new MILP term, the same soft target (never infeasible). An unreachable target (for example a
    thermostat setpoint below it, which shuts the valves) means holding the return comfort as far as the valves let
    the plan, extra kWh rather than a cold return, and the alert below.
-5. **Visible.** `inputs.vacation.recovery_check` (`t_fast_hours`, `latest_start`, `slack_hours`, `reachable`,
-   `factor`, `horizon_extended`, `warmup_due_now`; additive to the contract, `null` without a check) and the gauge
-   `battery_optimizer_climate_vacation_recovery_slack_hours` (`latest_start - now` from the latest decision, `-Inf`
-   unreachable, a sample only in phases `away` and `recovery` and only with a check). The homelab warns below 6 h
-   for 30 min.
+5. **Visible.** `inputs.vacation.recovery_check` (`t_fast_hours`, `latest_start`, `slack_hours`, `margin_hours`,
+   `reachable`, `factor`, `horizon_extended`, `warmup_due_now`; additive to the contract, `null` without a check)
+   and two gauges from the latest decision, a sample only in phases `away` and `recovery` and only with a check,
+   `-Inf` unreachable: `battery_optimizer_climate_vacation_recovery_slack_hours` (`latest_start - now`, the
+   planning quantity) and `battery_optimizer_climate_vacation_recovery_margin_hours` (`(ready_at - now) - t_fast`,
+   factor 1: negative when even full heating from now arrives late).
+6. **Alert on the margin, not the slack** (coordinator decision of the same day, after the replay below). The
+   plan starts its warm-up near `ready_at - t_fast` by its own model, where the slack is already about
+   `-0.5 t_fast`: a slack alert (first built as `slack < 6` for 30 min) fired 11 to 12 h before every normal
+   warm-up. The factor belongs to the planning decision (extension, warm-up due now); the homelab alerts on
+   `margin < 0` for 15 min (`BatteryOptimizerClimateVacationRecoveryLate`).
 
 **Replay of the first vacation** (the 188 hourly decisions from 2026-11-24 23:00 UTC to `ready_at` on the measured
 house, the telemetry gap bridged as above, each hour's recorded forecast, helper levels and parameters, the live
 observer age of 8 slots). Both planning models, since the check simulates the one that plans:
 
-- **Three-node model** (ADR-0011, prior `b6c4c9af2de4`, the vacation default; driven by
-  `hack/vacation_thermal_fit.py`'s `vacation_model_at`): it planned all 182 decisions with a state. `t_fast` grew from
+- **Three-node model** (ADR-0011, prior `b6c4c9af2de4`, the vacation default;
+  `hack/climate_vacation_followup.py recovery --model air_slab_walls --walls-prior <id>`): it planned all 182 decisions with a state. `t_fast` grew from
   4.3 h at Leave to 9 to 12 h on days 3 to 5 and 12 to 16 h from 11-30; the slack was 181 h at Leave, 27 h at `ready_at
   - 48 h`, below 6 h from 12-01 15:00 UTC and about 0 (-0.1 h) at 12-02 03:00 UTC. **No extension and no warm-up due
   now**; the look-ahead plans start the warm-up at 12-02 02:00 to 03:30 UTC and reach every return comfort at
-  `ready_at` (24.2/24.5/24.7 degC), so the plan's start and `latest_start` nearly coincide. The warning (below 6 h for
-  30 min) would have fired from about 12-01 15:30 UTC, some 11 h before that start.
+  `ready_at` (24.2/24.5/24.7 degC), so the plan's start and `latest_start` nearly coincide. A slack alert below 6 h
+  would have fired from about 12-01 15:30 UTC, some 11 h before that start (hence item 6).
 - **Two-state model** (`vacation.model: air_slab`, `hack/climate_vacation_followup.py recovery`): `t_fast` 4.5 h at
   Leave, 13 to 20 h on days 2 to 4, 24 to 28 h from 11-29 (it warms up slowly, above); 1.5 `t_fast` stayed below 48 h,
   so again no extension and nothing due now. The slack crossed 6 h at 11-30 21:00 UTC and 0 at 12-01 01:00 UTC while
   its plans start at 12-01 09:45 UTC, about 8 h after `latest_start`.
 
-On the house's real trajectory (the safe state from 12-01 07:39) the slack ended negative with both models (the real
-hall was 1.6 K short at Return). The 48 h look-ahead was enough for this one-week trip in late autumn, as expected.
+**Margin** (`hack/climate_vacation_followup.py recovery --model air_slab_walls --walls-prior <id>`, and the default
+two-state run): three-node 184 h at Leave, 34 h at `ready_at - 48 h`, at least 20 h in every decision anchored on the
+coasting house (to 12-01 07:00 UTC), two-state 184, 24 and at least 9 h. Along a plan that reaches the return comfort
+at `ready_at` the margin cannot turn negative before it (full heating is at least as fast as the plan's), so the
+margin alert stays silent through a planned warm-up. On the house's real trajectory, heated by the safe state at
+26 degC from 12-01 07:39 and not by such a plan, the margin fell below 0 at 12-02 08:00 UTC with the three-node model
+(0.25 h at 07:00, then -6.75 to -8 h: the hall's day minimum no longer reachable by `ready_at`) and at 12-02 03:00 UTC
+with the two-state model (to -12 h): the margin alert would have fired about 11 h (three-node) before `ready_at`, a
+true positive, since the real hall was 1.6 K short at Return. The 48 h look-ahead was enough for this one-week trip in
+late autumn, as expected.
 
 **Solve time** (real data, the committed solver settings, a shared workstation under load, so upper-bound-ish). The
 replays above (24 h, and 49 to 56 h in the look-ahead): one MILP solve at most 5.1 s with the three-node model (15.6 s
@@ -595,10 +609,11 @@ extended from 11-29 19:00 UTC (`ready_at - 72 h`) in 23 decisions, eight of them
 most 9.1 s, a decision at most 12.1 s; with the two-state model and factor 3, nine at 72 h: at most 1.3 s and 5.4 s.
 All under the 20 s limit; the live `solve_duration_seconds` histogram stays the check.
 
-**Open.** The factor is the only link between the check and the plan: inside the look-ahead the plan still starts
-when the model says (later than `latest_start` by design), so the slack can stay negative through a warm-up that the
-model expects to finish in time. Whether the plan should be made to reach the return comfort `(factor - 1) t_fast`
-early (more kWh) is for the owner after the next trip. With the three-node model the two nearly coincide on this trip.
+**Decided: the plan keeps aiming at `ready_at`.** Inside the look-ahead the plan starts when its model says, later
+than `latest_start` by design, so the slack can stay negative through a warm-up the model expects to finish in time.
+Making the plan reach the return comfort `(factor - 1) t_fast` early was considered and rejected (coordinator,
+2026-12-03): the 2 h ready margin before Return already exists, and the margin alert covers a warm-up that can no
+longer make it.
 
 ## Amendment 2026-12-03 (refit leaves the vacation days out)
 

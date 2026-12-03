@@ -787,12 +787,23 @@ def _climate_plan_families(c: dict[str, Any]) -> Iterable[Metric]:
         if value is not None:
             slack.add_metric([], value)
         yield slack
+        margin = GaugeMetricFamily(
+            f"{PREFIX}_climate_vacation_recovery_margin_hours",
+            "Hours until ready_at minus the fastest modelled warm-up (factor 1; negative: even "
+            "full heating from now arrives late; -Inf: the return comfort is unreachable); only in "
+            "phases away and recovery, no sample without a recovery check (ADR-0010)",
+            labels=[],
+        )
+        value = recovery_slack(vac, "margin_hours")
+        if value is not None:
+            margin.add_metric([], value)
+        yield margin
 
 
-def recovery_slack(vac: Mapping[str, Any] | None) -> float | None:
-    """The recovery slack gauge's value of a vacation view: ``slack_hours`` of its recovery
-    check in phases ``away`` and ``recovery``, ``-inf`` when the warm-up is unreachable, ``None``
-    (no sample) in any other phase or without a check."""
+def recovery_slack(vac: Mapping[str, Any] | None, key: str = "slack_hours") -> float | None:
+    """A recovery gauge's value of a vacation view: *key* (``slack_hours`` or ``margin_hours``)
+    of its recovery check in phases ``away`` and ``recovery``, ``-inf`` when the warm-up is
+    unreachable, ``None`` (no sample) in any other phase or without a check."""
     if not vac or vac.get("phase") not in ("away", "recovery"):
         return None
     check = vac.get("recovery_check")
@@ -800,7 +811,7 @@ def recovery_slack(vac: Mapping[str, Any] | None) -> float | None:
         return None
     if check.get("reachable") is False:
         return -math.inf
-    value = check.get("slack_hours")
+    value = check.get(key)
     return float(value) if value is not None else None
 
 
