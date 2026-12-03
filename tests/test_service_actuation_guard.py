@@ -198,6 +198,9 @@ def test_the_service_set_is_closed():
         # ADR-0009: the climate actuator's two services (tests/test_climate_actuation_guard.py)
         ("input_select", "select_option"),
         ("input_number", "set_value"),
+        # ADR-0010 amendment 2026-12-03: the vacation hot-water switch (test_climate_dhw_switch.py)
+        ("input_boolean", "turn_on"),
+        ("input_boolean", "turn_off"),
     }
 
 

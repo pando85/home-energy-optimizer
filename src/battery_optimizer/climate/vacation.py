@@ -33,6 +33,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 __all__ = [
+    "DhwSwitchSettings",
     "INVALID_REASONS",
     "MAX_HORIZON_HOURS",
     "PHASES",
@@ -70,6 +71,17 @@ _STEP = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
+class DhwSwitchSettings:
+    """``climate_shadow.vacation.dhw_switch`` (ADR-0010, amendment 2026-12-03 hot-water switch).
+
+    The AppDaemon hot-water control's enable helper, switched off at Leave and on again at
+    ``ready_at`` by the climate actuator (``service/dhw_switch.py``).  Off unless enabled."""
+
+    enabled: bool = False
+    entity: str = "input_boolean.appdaemon_dhw_enable"
+
+
+@dataclass(frozen=True)
 class VacationSettings:
     """``climate_shadow.vacation`` of the service config (ADR-0010)."""
 
@@ -87,9 +99,14 @@ class VacationSettings:
     #: The comfort penalty of the slots from ``ready_at`` to the Return is this many times the
     #: normal one (soft, never infeasible): a shortfall at the return is essentially never optimal.
     return_penalty_factor: float = 10.0
+    #: The hot-water control's switch, held off during the absence (a write, live actuator only).
+    dhw_switch: DhwSwitchSettings = DhwSwitchSettings()
 
     def entities(self) -> tuple[str, ...]:
-        return (self.start_entity, self.end_entity) if self.enabled else ()
+        if not self.enabled:
+            return ()
+        dhw = (self.dhw_switch.entity,) if self.dhw_switch.enabled else ()
+        return (self.start_entity, self.end_entity, *dhw)
 
 
 @dataclass(frozen=True)

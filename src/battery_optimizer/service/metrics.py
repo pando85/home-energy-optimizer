@@ -646,6 +646,25 @@ def _climate_actuator_families(a: dict[str, Any]) -> Iterable[Metric]:
         "1 while a vacation hold keeps heating off for want of a usable plan (no safe state)",
         a.get("vacation_fallback_active"),
     )
+    if a.get("dhw_switch_intended") is not None:
+        from .dhw_switch import INTENDED
+
+        dhw = f"{PREFIX}_climate_vacation_dhw_switch"
+        intended = GaugeMetricFamily(
+            f"{dhw}_intended",
+            "1 for the state the optimizer intends for the hot-water control's switch during a "
+            "vacation (off: held off or to be switched off; on: switch-on owed; none: the "
+            "owner's control), also while it may not write (ADR-0010 amendment 2026-12-03)",
+            labels=["state"],
+        )
+        for value in INTENDED:
+            intended.add_metric([value], 1.0 if value == a["dhw_switch_intended"] else 0.0)
+        yield intended
+        yield GaugeMetricFamily(
+            f"{dhw}_off_by_optimizer",
+            "1 while the optimizer has switched the hot-water control off and owes the switch-on",
+            value=float(a["dhw_switch_off_by_optimizer"]),
+        )
     for suffix, key, doc in (
         ("desired_heating", "desired_heating", "Requested space heating (1 = Heat+DHW, 0 = DHW)"),
         ("observed_heating", "observed_heating", "Unit's operating mode (1 = Heat+DHW, 0 = DHW)"),
@@ -1268,7 +1287,12 @@ class ServiceMetrics:
             self.actuator_heartbeats.labels(result=result)
 
     def _register_climate_actuation(self) -> None:
-        from .climate_actuator import FALLBACK_REASONS, WRITE_FAILURE_REASONS, WRITE_ROLES
+        from .climate_actuator import (
+            DHW_SWITCH_ACTIONS,
+            FALLBACK_REASONS,
+            WRITE_FAILURE_REASONS,
+            WRITE_ROLES,
+        )
 
         r = self.registry
         self.climate_actuator_writes = Counter(
@@ -1301,6 +1325,13 @@ class ServiceMetrics:
             ["reason"],
             registry=r,
         )
+        self.climate_vacation_dhw_switch_writes = Counter(
+            f"{PREFIX}_climate_vacation_dhw_switch_writes",
+            "Writes to the hot-water control's switch during a vacation by action and result "
+            "(ok = sent and read back; dry_run = not sent; failed = retried at a later tick)",
+            ["action", "result"],
+            registry=r,
+        )
         self.climate_actuator_floor_overrides = Counter(
             f"{PREFIX}_climate_actuator_floor_overrides",
             "Comfort rooms that entered a floor override (below the floor: Heat+DHW forced)",
@@ -1309,6 +1340,9 @@ class ServiceMetrics:
         for role in WRITE_ROLES:
             for result in ("ok", "failed", "dry_run"):
                 self.climate_actuator_writes.labels(entity=role, result=result)
+        for action in DHW_SWITCH_ACTIONS:
+            for result in ("ok", "failed", "dry_run"):
+                self.climate_vacation_dhw_switch_writes.labels(action=action, result=result)
         for reason in WRITE_FAILURE_REASONS:
             self.climate_actuator_write_failures.labels(reason=reason)
         for reason in FALLBACK_REASONS:

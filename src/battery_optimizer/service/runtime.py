@@ -126,6 +126,7 @@ from .climate_actuator import ClimateActuator, ClimateContext
 from .climate_shadow import ClimateShadowJob, build_job, latest_forecast, next_run_time
 from .clock import Clock
 from .config import ServiceConfig
+from .dhw_switch import DhwSwitchState
 from .entity_store import EntityState, EntityStore, UpdateResult
 from .full_charge import (
     ALERT_REASONS,
@@ -541,6 +542,7 @@ class ShadowService:
         self._climate_actuator_task: asyncio.Task[None] | None = None
         self._climate_actuator_wake = asyncio.Event()
         if climate_acting:
+            dhw_state = self._load_climate_dhw_state(config)
             self.climate_actuator = ClimateActuator(
                 settings=config.climate_actuation,
                 owner_entity=config.climate_shadow.mode_entity or "",
@@ -553,6 +555,8 @@ class ShadowService:
                 synced=lambda: self.ha is not None and self.ha.stats.synced,
                 vacation=config.climate_shadow.vacation if config.climate_shadow.enabled else None,
                 tz=self._tz,
+                dhw_state=dhw_state,
+                persist_dhw=self._save_climate_dhw_state,
             )
         if acting:
             self.actuator = Actuator(
@@ -2925,6 +2929,33 @@ class ShadowService:
             plan_status=job.plan_status if job is not None else None,
             heat_pump_stale=job.heat_pump_stale if job is not None else False,
         )
+
+    def _load_climate_dhw_state(self, config: ServiceConfig) -> DhwSwitchState | None:
+        """The vacation hot-water switch's state from the last run (live only: a dry run never
+        trusts or keeps one).  An unreadable file starts from nothing (and is logged)."""
+        vac = config.climate_shadow.vacation
+        if config.climate_actuation.mode != "live" or not vac.dhw_switch.enabled:
+            return None
+        raw, problem = self.sink.load_state("climate_dhw_switch")
+        if raw is not None:
+            try:
+                return DhwSwitchState.from_json(raw)
+            except (ValueError, KeyError, TypeError) as exc:
+                problem = f"invalid: {exc}"
+        if problem is not None:
+            log.error("hot-water switch state not usable, starting empty problem=%s", problem)
+        return None
+
+    async def _save_climate_dhw_state(self, state: dict[str, Any]) -> bool:
+        loop = asyncio.get_running_loop()
+        try:
+            await loop.run_in_executor(self._io, self.sink.save_climate_dhw_switch, state)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.sink.write_errors += 1
+            self.metrics.sink_errors.inc()
+            log.error("hot-water switch state not saved: %s", exc)
+            return False
+        return True
 
     async def _record_climate_actuation(self, at: datetime, record: dict[str, Any]) -> None:
         await self._write(

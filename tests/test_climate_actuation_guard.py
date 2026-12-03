@@ -424,3 +424,84 @@ def test_the_service_builds_the_guarded_client_by_mode(tmp_path):
         service._climate_pool.shutdown(wait=True)
         service._io.shutdown(wait=True)
         service._history_pool.shutdown(wait=True)
+
+
+# ---------------------------------------------------------------------------
+# The vacation hot-water switch (ADR-0010 amendment 2026-12-03): one more entity, opt-in
+# ---------------------------------------------------------------------------
+
+DHW = "input_boolean.appdaemon_dhw_enable"
+DHW_ON = {"climate_shadow.vacation.dhw_switch.enabled": True}
+DHW_OFF = {"climate_shadow.vacation.dhw_switch.enabled": False}
+DHW_ALLOW = ActuationAllowlist(input_booleans=frozenset({DHW}))
+
+
+def switch(service="turn_off", entity=DHW, **kw):
+    kw.setdefault("service_data", {})
+    return call("input_boolean", service, entity, **kw)
+
+
+@pytest.mark.parametrize("message", [switch("turn_on"), switch("turn_off"), switch(id=_MISSING)])
+def test_the_dhw_switch_allowlist_admits_turn_on_and_off_of_the_one_helper(message):
+    check_ws_message(message, DHW_ALLOW)
+    check_ws_frame(json.dumps(message), DHW_ALLOW)
+    for refused in (ALLOW, None):  # not without the opt-in entry, not without an allowlist
+        with pytest.raises(ForbiddenHACallError):
+            check_ws_message(message, refused)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        switch(entity="input_boolean.battery_optimizer_live"),  # the owner's kill switch
+        switch(entity="input_boolean.appdaemon_climate_enable"),  # the legacy toggle
+        switch(entity="input_boolean.other"),
+        switch(entity="switch.appdaemon_dhw_enable"),
+        switch("toggle"),
+        switch("reload"),
+        switch(service_data={"option": "on"}),
+        switch(service_data={"entity_id": DHW}),  # a second entity field
+        switch(target={"entity_id": [DHW]}),
+        switch(target={"entity_id": [DHW, "input_boolean.other"]}),
+        call("switch", "turn_off", DHW, service_data={}),  # the wrong domain for the helper
+        call("input_boolean", "turn_off", DHW, service_data={"option": "on"}),
+    ],
+)
+def test_the_dhw_switch_allowlist_refuses_everything_else(message):
+    with pytest.raises(ForbiddenHACallError):
+        check_ws_message(message, DHW_ALLOW)
+
+
+def test_the_dhw_switch_is_only_allowlisted_when_opted_in_and_live(tmp_path):
+    for mode, overrides, entity_in in (
+        ("live", DHW_ON, True),
+        ("live", DHW_OFF, False),
+        ("live", {**DHW_ON, "climate_shadow.vacation.enabled": False}, False),
+        ("dry_run", DHW_ON, None),
+        ("shadow", DHW_ON, None),
+    ):
+        config = cfg(tmp_path, **{**CLIMATE, "climate_actuation.mode": mode, **overrides})
+        allowlist = actuation_allowlist(config)
+        if entity_in is None:
+            assert allowlist is None
+        else:
+            assert (DHW in allowlist.input_booleans) is entity_in
+            assert allowlist.input_booleans <= {DHW}
+            # the rest of the climate allowlist is unchanged
+            ents = config.climate_actuation.entities
+            assert allowlist.input_selects == {ents.heat_mode: frozenset({"Heat+DHW", "DHW"})}
+
+
+def test_the_dhw_switch_never_reaches_a_battery_only_allowlist(tmp_path):
+    ba = actuation_allowlist(cfg(tmp_path, **BATTERY_LIVE, **DHW_ON))
+    assert ba.input_booleans == frozenset()
+    both = actuation_allowlist(cfg(tmp_path, **BATTERY_LIVE, **CLIMATE, **DHW_ON))
+    assert both.input_booleans == {DHW}
+
+
+def test_the_allowlist_validates_input_booleans():
+    with pytest.raises(ValueError):
+        ActuationAllowlist(input_booleans=frozenset({"switch.x"}))
+    with pytest.raises(ValueError):
+        ActuationAllowlist(input_booleans=frozenset({"bad"}))
+    assert ActuationAllowlist().input_booleans == frozenset()

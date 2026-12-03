@@ -24,7 +24,7 @@ import yaml
 from battery_optimizer._env import get_env
 from battery_optimizer.climate.hp_telemetry import TelemetryRule
 from battery_optimizer.climate.room_guard import SpikeRule
-from battery_optimizer.climate.vacation import VacationSettings
+from battery_optimizer.climate.vacation import DhwSwitchSettings, VacationSettings
 
 from .thermal import DEFAULT_PARAMS
 
@@ -1217,6 +1217,7 @@ _CLIMATE_SHADOW_KEYS = (
 )
 _TELEMETRY_KEYS = ("enabled", "max_age_minutes", "entities")
 _VACATION_KEYS = (
+    "dhw_switch",
     "enabled",
     "start_entity",
     "end_entity",
@@ -1318,6 +1319,19 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
     )
     if not 1.0 <= factor <= 1000.0:
         raise ValueError(f"service config: {name}.return_penalty_factor must be in 1 to 1000")
+    dhw_raw = _section(raw, "dhw_switch")
+    _keys(dhw_raw, f"{name}.dhw_switch", ("enabled", "entity"))
+    dhw_entity = dhw_raw.get("entity", d.dhw_switch.entity)
+    if (
+        not isinstance(dhw_entity, str)
+        or not _ENTITY_ID.match(dhw_entity)
+        or not dhw_entity.startswith("input_boolean.")
+    ):
+        raise ValueError(f"service config: {name}.dhw_switch.entity must be an input_boolean ID")
+    dhw_switch = DhwSwitchSettings(
+        enabled=_bool(dhw_raw.get("enabled", d.dhw_switch.enabled), f"{name}.dhw_switch.enabled"),
+        entity=dhw_entity,
+    )
     return VacationSettings(
         enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
         start_entity=entities["start_entity"],
@@ -1327,6 +1341,7 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
         lookahead_hours=lookahead,
         max_days=max_days,
         return_penalty_factor=factor,
+        dhw_switch=dhw_switch,
     )
 
 
@@ -1551,6 +1566,19 @@ def _parse_climate_actuation(
                 f"service config: {name}.mode={mode} needs climate_shadow.entities.mode (the "
                 "owner's select, read only): without it nothing could ever be permitted"
             )
+        dhw = climate_shadow.vacation.dhw_switch
+        if dhw.enabled:
+            taken = {
+                *settings.entities.all(),
+                climate_shadow.mode_entity,
+                *actuation.entities.all(),
+            }
+            if dhw.entity in taken:
+                raise ValueError(
+                    f"service config: climate_shadow.vacation.dhw_switch.entity {dhw.entity} "
+                    f"is already used by {name} or actuation (the owner's select, the kill "
+                    "switch and the legacy toggle are never written)"
+                )
     return settings
 
 

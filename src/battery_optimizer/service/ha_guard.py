@@ -64,6 +64,12 @@ helper with ``value`` an **integer** in ``[20, 35]`` degC (:data:`CLIMATE_WATER_
 every other option, a float, an out-of-range value, DHW, the heater, the setpoints and every other
 entity of those domains stay refused.
 
+The vacation hot-water switch (ADR-0010, amendment 2026-12-03) adds one more entry to those, only
+with ``climate_actuation.mode: live``, ``climate_shadow.enabled`` and
+``climate_shadow.vacation.dhw_switch.enabled``: ``input_boolean.turn_on``/``turn_off`` on that one
+helper (the AppDaemon hot-water control's enable toggle), no ``service_data``.  The owner's
+select, the kill switch, the legacy toggle and every other ``input_boolean`` stay refused.
+
 The guard holds no credentials and does no I/O; the transports call it.
 """
 
@@ -212,6 +218,8 @@ ACTUATION_SERVICES: frozenset[tuple[str, str]] = frozenset(
         ("select", "select_option"),
         ("input_select", "select_option"),
         ("input_number", "set_value"),
+        ("input_boolean", "turn_on"),
+        ("input_boolean", "turn_off"),
     }
 )
 
@@ -246,7 +254,9 @@ class ActuationAllowlist:
     ``selects``: ``select.select_option`` with the options each entity may be set to.
     ``input_selects``: ``input_select.select_option`` with the options each entity may be set to;
     ``input_numbers``: ``input_number.set_value`` with inclusive **integer** ``(low, high)`` bounds
-    (the two fields of the climate actuator, ADR-0009).
+    (the two fields of the climate actuator, ADR-0009); ``input_booleans``:
+    ``input_boolean.turn_on``/``turn_off`` (the vacation hot-water switch, ADR-0010 amendment
+    2026-12-03).
     """
 
     switches: frozenset[str] = frozenset()
@@ -255,6 +265,7 @@ class ActuationAllowlist:
     selects: Mapping[str, frozenset[str]] = field(default_factory=dict)
     input_selects: Mapping[str, frozenset[str]] = field(default_factory=dict)
     input_numbers: Mapping[str, tuple[int, int]] = field(default_factory=dict)
+    input_booleans: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         for domain, entities in (
@@ -264,6 +275,7 @@ class ActuationAllowlist:
             ("select", self.selects),
             ("input_select", self.input_selects),
             ("input_number", self.input_numbers),
+            ("input_boolean", self.input_booleans),
         ):
             for entity in entities:
                 if not isinstance(entity, str) or not _ENTITY.match(entity):
@@ -292,6 +304,7 @@ class ActuationAllowlist:
             selects={**self.selects, **other.selects},
             input_selects={**self.input_selects, **other.input_selects},
             input_numbers={**self.input_numbers, **other.input_numbers},
+            input_booleans=self.input_booleans | other.input_booleans,
         )
 
 
@@ -343,10 +356,19 @@ def climate_allowlist(config: Any) -> ActuationAllowlist | None:
     if climate is None or climate.mode != "live":
         return None
     ents = climate.entities
+    shadow = getattr(config, "climate_shadow", None)
+    vac = getattr(shadow, "vacation", None)
+    dhw = getattr(vac, "dhw_switch", None)
+    switches = (
+        frozenset({dhw.entity})
+        if shadow is not None and shadow.enabled and vac.enabled and dhw.enabled
+        else frozenset()
+    )
     return ActuationAllowlist(
         datetimes=frozenset({ents.heartbeat}),
         input_selects={ents.heat_mode: CLIMATE_HEAT_MODE_OPTIONS},
         input_numbers={ents.water_target: CLIMATE_WATER_RANGE_C},
+        input_booleans=switches,
     )
 
 
@@ -419,6 +441,11 @@ def check_actuation_call(message: Mapping[str, Any], allowlist: ActuationAllowli
                 f"input_number.set_value: {entity} value {value!r} is not an integer in "
                 f"[{low_i}, {high_i}]"
             )
+    elif domain == "input_boolean":  # input_boolean.turn_on/off: the vacation hot-water switch
+        if entity not in allowlist.input_booleans:
+            raise ForbiddenHACallError(f"input_boolean.{service}: {entity!r} is not allowlisted")
+        if data:
+            raise ForbiddenHACallError(f"input_boolean.{service}: no service_data allowed")
     elif domain == "input_select":  # input_select.select_option: the climate heat mode
         if entity not in allowlist.input_selects:
             raise ForbiddenHACallError(f"input_select.select_option: {entity!r} is not allowlisted")

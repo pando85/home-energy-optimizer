@@ -1543,8 +1543,9 @@ state once and then nothing, heartbeat included.
 adds exactly: `input_select.select_option` on `input_select.heishamon_heatmode` with `option` exactly `Heat+DHW`
 or `DHW`; `input_number.set_value` on `input_number.heishamon_heatshift_z1` with `value` an **integer** in
 `[20, 35]`; `input_datetime.set_datetime` on `input_datetime.climate_optimizer_heartbeat` (`timestamp`, finite,
-above 0). The options and the range are constants, not configuration; the entity IDs are
-`climate_actuation.entities`. `Heat`, `Cool*`, `Auto*`, floats, out-of-range values, DHW (the force-DHW switch and
+above 0); and, only with `climate_shadow.vacation.dhw_switch.enabled`, `input_boolean.turn_on`/`turn_off` on that
+one helper (the hot-water switch, no `service_data`; [Vacation mode](#vacation-mode-adr-0010)). The options and the
+range are constants, not configuration; the entity IDs are `climate_actuation.entities`. `Heat`, `Cool*`, `Auto*`, floats, out-of-range values, DHW (the force-DHW switch and
 the tank target), the heater, the powerful mode, setpoints, cooling, the owner's select and the legacy helpers
 stay refused, and the battery's allowlist is unchanged: a battery in `live` with the climate in `shadow` gets none
 of these entries, and the reverse (`actuation_allowlist` is the union of the two builders).
@@ -1627,6 +1628,8 @@ hash.
 | `climate_actuator_floor_override_rooms` | gauge: rooms under a floor override (outside a vacation's absence) | — |
 | `climate_actuator_guard_override_rooms` | gauge: rooms forced to heat by the vacation building guard ([ADR-0010](adr/0010-vacation-mode.md)) | — |
 | `climate_actuator_vacation_fallback_active` | gauge 0/1: a vacation hold is in force (no usable plan or no heat-pump telemetry while away and the return is far: heating held off, the guard enforced, **no** safe state) | — |
+| `climate_vacation_dhw_switch_intended` | gauge 0/1: the state the optimizer intends for the hot-water control's switch (`off` held or to be written, `on` switch-on owed, `none` the owner's control), also while it may not write; present only with `dhw_switch.enabled` | `state` (`none`, `off`, `on`) |
+| `climate_vacation_dhw_switch_off_by_optimizer` | gauge 0/1: the optimizer switched it off and owes the switch-on | — |
 | `climate_actuator_desired_heating`, `_observed_heating` | gauge 0/1 (`Heat+DHW` = 1) | — |
 | `climate_actuator_desired_water_celsius`, `_observed_water_celsius` | gauge | — |
 | `climate_actuator_last_confirmed_write_timestamp_seconds` | gauge | `entity` (`heat_mode`, `water_target`) |
@@ -1635,6 +1638,7 @@ hash.
 | `climate_actuator_fallbacks_total` | counter (**alert on any increase except `shutdown`**) | `reason` |
 | `climate_actuator_heartbeats_total` | counter | `result` (`ok`, `failed`, `dry_run`) |
 | `climate_actuator_floor_overrides_total` | counter: rooms that entered an override (not the vacation guard) | — |
+| `climate_vacation_dhw_switch_writes_total` | counter: writes to the hot-water switch (`failed` is retried at a later tick, no sooner than 5 min) | `action` (`off`, `on`), `result` (`ok`, `failed`, `dry_run`) |
 | `climate_actuator_vacation_fallbacks_total` | counter: entries into the vacation hold; never counted in `fallbacks_total` (no `Heat+DHW` written) | `reason` (the `FALLBACK_REASONS` vocabulary; the plan's reasons and `mode_sensor_unavailable` occur) |
 
 `GET /status` carries a `climate_actuator` block (mode, `sends`, `in_control`, guard, fallback, desired, holds,
@@ -1670,6 +1674,18 @@ The owner sets **Leave** and **Return** (`climate_shadow.vacation`, two `input_d
   back; during the 2026-11-29 outage the safe state was attempted 1223 times), and a room below the guard still
   forces `Heat+DHW`. No usable room reading, and any fallback from `ready_at - lookahead_hours` on, is the normal
   safe state (with the restart grace for an unavailable mode sensor). From `ready_at` the normal floors apply.
+- **Hot-water switch** (`climate_shadow.vacation.dhw_switch`, [ADR-0010 amendment 2026-12-03](adr/0010-vacation-mode.md#amendment-2026-12-03-hot-water-switch)).
+  The actuator switches the AppDaemon hot-water control's enable helper (`input_boolean.appdaemon_dhw_enable`)
+  **off at Leave** and **on at `ready_at`** (or at once on a cancel, a rejected or moved window), independent of the
+  plan and of the heating hold. Edge-triggered: one write per edge, never per tick, so the owner's manual toggle
+  during the trip sticks (a switch read `on` while the optimizer holds it off means the owner took over; one that
+  was `off` at Leave is the owner's and is never switched on). `service/v1/state/climate_dhw_switch.json` remembers
+  that the optimizer switched it off (and, before a write, that one is under way), so a restart neither writes
+  `off` again nor forgets the `on`. Same guards as every actuator write: `live` mode, the owner's select `live`,
+  legacy off, session synced, not in restart grace; with the select not `live` nothing is written and
+  `climate_vacation_dhw_switch_intended` shows what would be. `dry_run` records the intended write (role
+  `dhw_switch`) and sends and saves nothing. A failed write (one attempt per tick, readback of the helper itself) is
+  counted, retried no sooner than 5 min later and stays owed until it lands. A shutdown leaves the switch as it is.
 - **Unavailable helpers** (a restarting HA) keep the last valid window, in the decision and in the actuator,
   until its end; a cancel (both equal) or a rejected window ends it at once.
 - **Replan.** A change of either helper (not the first state a sync brings) decides the current boundary again
@@ -1686,7 +1702,8 @@ The owner sets **Leave** and **Return** (`climate_shadow.vacation`, two `input_d
   mode is `live` only with `climate_actuation.mode: live`.
 * **Climate write path (`climate_actuation.mode: live` only, ADR-0009).** `ha_guard.climate_allowlist` adds exactly
   `input_select.select_option` on the heat-mode select (option `Heat+DHW` or `DHW`), `input_number.set_value` on
-  the Z1 water-target helper (integer 20 to 35) and `input_datetime.set_datetime` on the climate heartbeat; one
+  the Z1 water-target helper (integer 20 to 35) and `input_datetime.set_datetime` on the climate heartbeat, plus
+  `input_boolean.turn_on`/`turn_off` on the vacation hot-water switch when `dhw_switch.enabled`; one
   entity per call, nothing else (not DHW, the heater, setpoints, cooling, the owner's select), the battery's
   entries unchanged and independent ([Live climate control](#live-climate-control-adr-0009)).
 * WebSocket: every outgoing frame is checked against the allowlist `auth`, `ping`,
