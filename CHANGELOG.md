@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.23.1](https://github.com/pando85/home-energy-optimizer/tree/v0.23.1) - 2026-12-03
+
+### Added
+
+- climate: Add the vacation recovery margin for the late warm-up alert ([1a178d9](https://github.com/pando85/home-energy-optimizer/commit/1a178d95334fe29a3149f7c09e351c2ed41b784b))
+
+### Fixed
+
+- battery: Leave the vacation days out of the normal load forecast's history ([4fa4847](https://github.com/pando85/home-energy-optimizer/commit/4fa48476c02997f088e438975a4f0fa08afe224e))
+- climate: Refit the thermal model without the vacation days instead of pausing ([f516c17](https://github.com/pando85/home-energy-optimizer/commit/f516c17ece5fcb4b9c844212b819748b26242559))
+- climate: Reject implausible weekly refits and keep the last parameters ([6de8382](https://github.com/pando85/home-energy-optimizer/commit/6de8382ce1312849c037c81ea995c6f6c7dced1c))
+
+### Documentation
+
+- components: Record the 0.23.0 deploy date in the regime log ([9be7808](https://github.com/pando85/home-energy-optimizer/commit/9be7808e2699248195a3adf278136d09b1a22442))
+
+### Testing
+
+- economic-sensitivity: Make the shared-prefix test independent of the checkout location ([0ffd695](https://github.com/pando85/home-energy-optimizer/commit/0ffd6950aa85523c7bed09e13cdb30a6efdb06b3))
+
 ## [v0.23.0](https://github.com/pando85/home-energy-optimizer/tree/v0.23.0) - 2026-12-03
 
 ### Added
