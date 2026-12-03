@@ -164,7 +164,24 @@
         "planning_model": {
           "enum": ["air_slab", "air_slab_walls", null],
           "description": "The thermal model that planned the decision (ADR-0011): air_slab_walls (the three-node vacation model) while a vacation is active and the service selects it, else air_slab (the current model). null when not known: the summary read from the helpers, or a record written before ADR-0011. Optional: a consumer that does not know it ignores it."
+        },
+        "recovery_check": {
+          "oneOf": [{"$ref": "#/$defs/recovery_check"}, {"type": "null"}],
+          "description": "The decision's recovery check (ADR-0010 amendment 2026-12-03, recovery check): the fastest modelled warm-up from the decision. Present only for a decision inside [start, ready_at) with an observer state; null otherwise (no window, another phase, no state: never a comfortable value) and in a record written before it. Optional: a consumer that does not know it ignores it."
         }
+      }
+    },
+    "recovery_check": {
+      "type": "object",
+      "required": ["t_fast_hours", "latest_start", "slack_hours", "reachable", "factor", "horizon_extended", "warmup_due_now"],
+      "properties": {
+        "t_fast_hours": {"type": ["number", "null"], "minimum": 0, "description": "Hours of the fastest warm-up to the return comfort (every non-DHW slot heated at the plan's highest water level); null when it does not reach the return comfort within a week (unreachable)."},
+        "latest_start": {"oneOf": [{"$ref": "#/$defs/instant"}, {"type": "null"}], "description": "ready_at - factor * t_fast_hours; null when unreachable."},
+        "slack_hours": {"type": ["number", "null"], "description": "latest_start - the decision's t0 (the summary: - the request time), hours; negative when late; null when unreachable (it never fits)."},
+        "reachable": {"type": "boolean"},
+        "factor": {"type": "number", "minimum": 1, "description": "climate_shadow.vacation.recovery_factor."},
+        "horizon_extended": {"type": "boolean", "description": "The horizon was extended to the return because the look-ahead would have begun after latest_start."},
+        "warmup_due_now": {"type": "boolean", "description": "No horizon up to the cap covers ready_at and the slack is gone: the plan holds the return comfort from t0."}
       }
     }
   }

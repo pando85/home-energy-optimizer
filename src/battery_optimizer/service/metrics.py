@@ -8,7 +8,8 @@ cardinality.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+import math
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -775,6 +776,32 @@ def _climate_plan_families(c: dict[str, Any]) -> Iterable[Metric]:
         for room, value in (c.get("vacation_return_shortfall") or {}).items():
             short.add_metric([room], float(value))
         yield short
+        slack = GaugeMetricFamily(
+            f"{PREFIX}_climate_vacation_recovery_slack_hours",
+            "Hours until the latest start of the fastest modelled warm-up times the recovery "
+            "factor (negative: late; -Inf: the return comfort is unreachable); only in phases "
+            "away and recovery, no sample without a recovery check (ADR-0010)",
+            labels=[],
+        )
+        value = recovery_slack(vac)
+        if value is not None:
+            slack.add_metric([], value)
+        yield slack
+
+
+def recovery_slack(vac: Mapping[str, Any] | None) -> float | None:
+    """The recovery slack gauge's value of a vacation view: ``slack_hours`` of its recovery
+    check in phases ``away`` and ``recovery``, ``-inf`` when the warm-up is unreachable, ``None``
+    (no sample) in any other phase or without a check."""
+    if not vac or vac.get("phase") not in ("away", "recovery"):
+        return None
+    check = vac.get("recovery_check")
+    if not isinstance(check, Mapping):
+        return None
+    if check.get("reachable") is False:
+        return -math.inf
+    value = check.get("slack_hours")
+    return float(value) if value is not None else None
 
 
 def _vacation_load_families(v: dict[str, Any]) -> Iterable[Metric]:

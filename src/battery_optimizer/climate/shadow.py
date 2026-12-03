@@ -54,7 +54,16 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from battery_optimizer.climate import b2d, fit, hp_telemetry, mpc_replay, plant, vacation, walls
+from battery_optimizer.climate import (
+    b2d,
+    fit,
+    hp_telemetry,
+    mpc_replay,
+    plant,
+    recovery,
+    vacation,
+    walls,
+)
 from battery_optimizer.climate.config import ClimateConfig
 from battery_optimizer.climate.cop import CopModel
 from battery_optimizer.climate.data import ClimateData, Site, build_climate_data, room_offsets
@@ -827,45 +836,77 @@ def decide(
     model's (the scoring and the gate read it); ``planning_model`` records which model planned."""
     if not 1 <= min_observer_slots <= WARMUP_SLOTS:
         raise ValueError(f"min_observer_slots must be in 1 to {WARMUP_SLOTS}")
-    cfg = live_config(cfg)
+    base_cfg = live_config(cfg)
     vs = vacation_settings or vacation.VacationSettings()
     read = inputs.vacation or vacation.VacationRead(None, None)
     window = read.window
-    hours = decision_hours(cfg, inputs, vs, t0_at)
-    if hours != int(cfg.horizon_hours):
-        cfg = override(cfg, ("horizon_hours",), hours)  # the sha256 still names the file
-    settings = settings or PlanSettings.from_config(cfg)
-    if vacation.terminal_off(window, t0_at, hours):
-        settings = replace(settings, terminal=False)
-    h = int(cfg.horizon_hours * 4)
     t0 = _slot_index(d, t0_at)
-    if t0 is None or t0 + h > d.n or t0 < 1:
+    if t0 is None or t0 < 1:
         raise ValueError(f"the live grid does not hold the horizon of {t0_at.isoformat()}")
     model = sp.prior.model(dict(model_rec["params"]))
     planning = planning_model(vs, window, t0_at, vacation_model)
-    hi = t0 + h
     outdoor = outdoor_series(d)
-    # horizon outdoor: the issued forecast, else the last reading held
-    fc = forecast_series(inputs.forecast, d.starts_us[t0:hi])
-    weather = "forecast" if np.isfinite(fc).all() else "persistence"
-    horizon_t_out = fc if weather == "forecast" else np.full(h, outdoor[t0 - 1])
-    history_t_out = outdoor.copy()
-    history_t_out[t0:hi] = horizon_t_out
-    # horizon DHW: the controller's plan for today's slots, yesterday's measured slots elsewhere
-    # (repeated day after day over a horizon longer than a day)
-    back = t0 - mpc_replay.SLOTS_PER_DAY + (np.arange(t0, hi) - t0) % mpc_replay.SLOTS_PER_DAY
-    horizon_dhw = np.where(back >= 0, d.dhw[np.maximum(back, 0)], False)
-    local_day = t0_at.astimezone(d.tz).date()
-    plan = parse_dhw_plan(inputs.dhw_plan, starts_us=d.starts_us[t0:hi], tz=d.tz, day=local_day)
-    dhw_source = "history"
-    if plan is not None:
-        plan_mask, covered = plan
-        horizon_dhw = np.where(covered, plan_mask, horizon_dhw)
-        dhw_source = "plan_today+history" if not covered.all() else "plan"
-    dhw = d.dhw.copy()
-    dhw[t0:hi] = horizon_dhw
-    live = replace(d, t_out_debiased=history_t_out, t_out_filled=None, dhw=dhw)
-    ctx = _context(sp, live, cfg, model, t0, settings, comfort, min_observer_slots)
+    hours = decision_hours(base_cfg, inputs, vs, t0_at)
+    hz = _horizon(
+        sp,
+        d,
+        base_cfg,
+        model,
+        t0,
+        t0_at,
+        hours,
+        inputs,
+        settings,
+        comfort,
+        outdoor,
+        min_observer_slots,
+    )
+    levels = mpc_replay.comfort_levels(model.rooms, hz.cfg, comfort)
+    return_minimum = np.zeros(len(model.rooms))
+    check: recovery.RecoveryCheck | None = None
+    if window is not None:
+        return_minimum = _return_minimum(model.rooms, hz.cfg, levels, window, d.tz)
+        if window.absent(t0_at):  # the recovery check (ADR-0010 amendment 2026-12-03)
+            n = recovery.SIM_HOURS * 4
+            sim_t_out = np.full(n, outdoor[t0 - 1])
+            if hz.weather == "forecast":
+                sim_starts = d.starts_us[t0] + np.arange(n, dtype=np.int64) * STEP_US
+                sim_t_out = forecast_series(inputs.forecast, sim_starts)
+            check = recovery.check(
+                _planning_inputs(
+                    mpc_replay.decision_inputs(hz.ctx, t0), planning, vacation_model, sp, hz.ctx, t0
+                ),
+                hz.ctx.settings,
+                return_minimum,
+                sim_t_out,
+                window,
+                t0_at,
+                vs.recovery_factor,
+            )
+            if check is not None:
+                check = recovery.plan_horizon(window, t0_at, hours, check, vs)
+                if check.horizon_extended:
+                    hours = recovery.extended_hours(window, t0_at, hours, vs)
+                    hz = _horizon(
+                        sp,
+                        d,
+                        base_cfg,
+                        model,
+                        t0,
+                        t0_at,
+                        hours,
+                        inputs,
+                        settings,
+                        comfort,
+                        outdoor,
+                        min_observer_slots,
+                    )
+    # the window the comfort minimum reads: the return comfort from now when the warm-up is due
+    plan_window = recovery.planning_window(window, t0_at, check) if window is not None else None
+    cfg, ctx, hi = hz.cfg, hz.ctx, t0 + hz.h
+    if vacation.terminal_off(plan_window, t0_at, hours):
+        ctx.settings = replace(ctx.settings, terminal=False)
+    checked = check.to_dict() if check is not None else None
     local = t0_at.astimezone(d.tz)
     rec: dict[str, Any] = {
         "kind": "climate_decision",
@@ -880,16 +921,16 @@ def decide(
         "model_params": dict(model_rec["params"]),
         "mpc_config_sha256": cfg.sha256,
         "horizon_hours": hours,
-        "terminal": bool(settings.terminal),
+        "terminal": bool(ctx.settings.terminal),
         "inputs": {
-            "weather": weather,
+            "weather": hz.weather,
             "forecast_requested_at": (inputs.forecast or {}).get("requested_at"),
             "forecast_minus_observed_k": None
-            if not (np.isfinite(fc[0]) and np.isfinite(outdoor[t0 - 1]))
-            else round(float(fc[0] - outdoor[t0 - 1]), 3),
-            "t_out": _round(horizon_t_out, 2),
-            "dhw_source": dhw_source,
-            "dhw_slots": [int(i) for i in np.flatnonzero(horizon_dhw)],
+            if not (np.isfinite(hz.fc[0]) and np.isfinite(outdoor[t0 - 1]))
+            else round(float(hz.fc[0] - outdoor[t0 - 1]), 3),
+            "t_out": _round(hz.t_out, 2),
+            "dhw_source": hz.dhw_source,
+            "dhw_slots": [int(i) for i in np.flatnonzero(hz.dhw)],
             "room_guard": inputs.room_guard,
             "vacation": vacation.view(
                 read, t0_at, guard_c=vs.guard_c, planning_model=planning["name"]
@@ -898,15 +939,13 @@ def decide(
         },
         "planning_model": planning,
     }
-    levels = mpc_replay.comfort_levels(model.rooms, cfg, comfort)
-    return_minimum = np.zeros(len(model.rooms))
     if window is not None:
-        return_minimum = _return_minimum(model.rooms, cfg, levels, window, d.tz)
         rec["inputs"]["vacation"] = vacation.view(
             read,
             t0_at,
             guard_c=vs.guard_c,
             return_minimum=dict(zip(model.rooms, return_minimum.tolist(), strict=True)),
+            recovery_check=checked,
             planning_model=planning["name"],
         )
     from_helpers = {k: sorted(v) for k, v in (comfort or {}).items() if v and k != "window"}
@@ -935,15 +974,15 @@ def decide(
     if inp is None:
         rec["status"] = "no_inputs" if "origin" in rec else "no_state"
         return rec
-    if window is not None:
+    if plan_window is not None:
         slot_ends = [
             datetime.fromtimestamp((int(u) + STEP_US) / 1e6, tz=UTC) for u in d.starts_us[t0:hi]
         ]
         inp["minimum"] = vacation.apply_minimum(
-            inp["minimum"], slot_ends, window, return_minimum, vs.guard_c
+            inp["minimum"], slot_ends, plan_window, return_minimum, vs.guard_c
         )
         inp["penalty_weight"] = vacation.penalty_weights(
-            slot_ends, window, vs.return_penalty_factor
+            slot_ends, plan_window, vs.return_penalty_factor
         )
     rec["inputs"].update(
         {
@@ -953,16 +992,7 @@ def decide(
             "valve_setpoints": inp["valve_setpoints"],
         }
     )
-    if planning["name"] == walls.MODEL_NAME:
-        assert vacation_model is not None and vacation_model.state is not None
-        vm = vacation_model
-        extra = walls.extra_columns(vm.p_el[t0:hi], vm.occupied[t0:hi], ctx.diurnal[t0:hi])
-        inp = {
-            **inp,
-            "model": vm.prior.model(sp.prior.cap, sp.prior.rooms),
-            "x0": np.array(vm.state.x, float),
-            "ex": replace(inp["ex"], diurnal=extra),
-        }
+    inp = _planning_inputs(inp, planning, vacation_model, sp, ctx, t0)
     plan_rec = mpc_replay.run_decision(ctx, t0, accuracy=False, per_slot=True, inp=inp)
     assert plan_rec is not None
     plan_rec.pop("t0", None)
@@ -971,16 +1001,113 @@ def decide(
     ok = plan_rec["status"] in ("optimal", "gap", "time_limit")
     rec["status"] = "planned" if ok else "plan_failed"
     if ok and window is not None and "plan_on" in plan_rec:
-        recovery = vacation.recovery_start(window, t0_at, list(plan_rec["plan_on"]))
+        recovery_at = vacation.recovery_start(window, t0_at, list(plan_rec["plan_on"]))
         rec["inputs"]["vacation"] = vacation.view(
             read,
             t0_at,
             guard_c=vs.guard_c,
-            recovery=recovery,
+            recovery=recovery_at,
             return_minimum=dict(zip(model.rooms, return_minimum.tolist(), strict=True)),
+            recovery_check=checked,
             planning_model=planning["name"],
         )
     return rec
+
+
+@dataclass
+class _Horizon:
+    """The horizon-dependent part of a decision (:func:`_horizon`)."""
+
+    cfg: MpcConfig
+    h: int
+    fc: np.ndarray
+    weather: str
+    t_out: np.ndarray
+    dhw: np.ndarray
+    dhw_source: str
+    ctx: mpc_replay.Context
+
+
+def _horizon(
+    sp: ShadowPrior,
+    d: ClimateData,
+    base_cfg: MpcConfig,
+    model,
+    t0: int,
+    t0_at: datetime,
+    hours: int,
+    inputs: LiveInputs,
+    settings: PlanSettings | None,
+    comfort: Mapping[str, Mapping[str, float]] | None,
+    outdoor: np.ndarray,
+    min_observer_slots: int,
+) -> _Horizon:
+    """The config, horizon outdoor and DHW series and the replay context of a decision at slot
+    *t0* planning *hours* ahead (*d* must hold them)."""
+    cfg = base_cfg
+    if hours != int(cfg.horizon_hours):
+        cfg = override(cfg, ("horizon_hours",), hours)  # the sha256 still names the file
+    h = int(hours * 4)
+    if t0 + h > d.n:
+        raise ValueError(f"the live grid does not hold the horizon of {t0_at.isoformat()}")
+    hi = t0 + h
+    # horizon outdoor: the issued forecast, else the last reading held
+    fc = forecast_series(inputs.forecast, d.starts_us[t0:hi])
+    weather = "forecast" if np.isfinite(fc).all() else "persistence"
+    horizon_t_out = fc if weather == "forecast" else np.full(h, outdoor[t0 - 1])
+    history_t_out = outdoor.copy()
+    history_t_out[t0:hi] = horizon_t_out
+    # horizon DHW: the controller's plan for today's slots, yesterday's measured slots elsewhere
+    # (repeated day after day over a horizon longer than a day)
+    back = t0 - mpc_replay.SLOTS_PER_DAY + (np.arange(t0, hi) - t0) % mpc_replay.SLOTS_PER_DAY
+    horizon_dhw = np.where(back >= 0, d.dhw[np.maximum(back, 0)], False)
+    local_day = t0_at.astimezone(d.tz).date()
+    plan = parse_dhw_plan(inputs.dhw_plan, starts_us=d.starts_us[t0:hi], tz=d.tz, day=local_day)
+    dhw_source = "history"
+    if plan is not None:
+        plan_mask, covered = plan
+        horizon_dhw = np.where(covered, plan_mask, horizon_dhw)
+        dhw_source = "plan_today+history" if not covered.all() else "plan"
+    dhw = d.dhw.copy()
+    dhw[t0:hi] = horizon_dhw
+    live = replace(d, t_out_debiased=history_t_out, t_out_filled=None, dhw=dhw)
+    ctx = _context(
+        sp,
+        live,
+        cfg,
+        model,
+        t0,
+        settings or PlanSettings.from_config(cfg),
+        comfort,
+        min_observer_slots,
+    )
+    return _Horizon(cfg, h, fc, weather, horizon_t_out, horizon_dhw, dhw_source, ctx)
+
+
+def _planning_inputs(
+    inp: dict[str, Any] | None,
+    planning: Mapping[str, Any],
+    vacation_model: VacationModel | None,
+    sp: ShadowPrior,
+    ctx: mpc_replay.Context,
+    t0: int,
+) -> dict[str, Any] | None:
+    """The decision inputs of the model that plans (:func:`planning_model`): *inp* for the
+    two-state model; for the three-node model its own model, observer state and extra input
+    columns over the horizon of *inp*, the rest (outdoor, setpoints, DHW, comfort) shared.  The
+    plan and the recovery check both read this, so they always simulate the same model."""
+    if inp is None or planning["name"] != walls.MODEL_NAME:
+        return inp
+    vm = vacation_model
+    assert vm is not None and vm.state is not None
+    hi = t0 + inp["ex"].length
+    extra = walls.extra_columns(vm.p_el[t0:hi], vm.occupied[t0:hi], ctx.diurnal[t0:hi])
+    return {
+        **inp,
+        "model": vm.prior.model(sp.prior.cap, sp.prior.rooms),
+        "x0": np.array(vm.state.x, float),
+        "ex": replace(inp["ex"], diurnal=extra),
+    }
 
 
 def _return_minimum(
@@ -1018,6 +1145,23 @@ def decision_hours(
     vs = vacation_settings or vacation.VacationSettings()
     window = inputs.vacation.window if inputs.vacation is not None else None
     return vacation.horizon_hours(window, t0_at, int(cfg.horizon_hours), vs)
+
+
+def data_hours(
+    cfg: MpcConfig,
+    inputs: LiveInputs,
+    vacation_settings: vacation.VacationSettings | None,
+    t0_at: datetime,
+) -> int:
+    """The hours past *t0_at* the live grid must hold for :func:`decide`: the decision's horizon,
+    or inside ``[start, ready_at)`` of a vacation also the longest one the recovery check may
+    extend it to (``recovery_max_horizon_hours``)."""
+    vs = vacation_settings or vacation.VacationSettings()
+    hours = decision_hours(cfg, inputs, vs, t0_at)
+    window = inputs.vacation.window if inputs.vacation is not None else None
+    if window is not None and window.absent(t0_at):
+        return max(hours, min(int(vs.recovery_max_horizon_hours), vacation.MAX_HORIZON_HOURS))
+    return hours
 
 
 # ---------------------------------------------------------------------------

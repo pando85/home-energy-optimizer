@@ -16,6 +16,11 @@ service's decision records copied from the pod (``climate_decisions/date=*/*.jso
     response B refitted on the live ``Heat+DHW`` slots leaving the decision's day out.  Errors are
     prediction minus measurement; ``heat`` is predicted over measured space heat of the horizon.
 
+``recovery``
+    Every hourly decision from ``--from`` (default Leave) to ``ready_at`` with the recovery check of
+    the ADR-0010 amendment 2026-12-03 (:func:`recovery_replay`): the slack series, the decisions
+    that extend the horizon or find the warm-up due now, the first that heats, the solve times.
+
 ``lookahead``
     The decisions of the 48 h look-ahead that never ran live (``ready_at - 48 h`` to the first
     planned heating slot), replayed with :func:`battery_optimizer.climate.shadow.decide`, the
@@ -32,7 +37,7 @@ and the report goes to ``<data_dir>/analysis/v1/climate-vacation-followup/<run-i
 household data, never committed.
 
 Usage:
-    uv run python hack/climate_vacation_followup.py {heat|lookahead} --records <dir> \\
+    uv run python hack/climate_vacation_followup.py {heat|lookahead|recovery} --records <dir> \\
         --prior <prior id> --start <UTC> --end <UTC> --vacation <leave>,<return> \\
         --gap <telemetry gap start>,<end> [--live-from <UTC>] \\
         --prometheus-url http://localhost:19090 [--data-dir <store>] [--run-id <name>]
@@ -48,6 +53,7 @@ import glob
 import json
 import logging
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -326,7 +332,9 @@ def _plan_view(rec: Mapping[str, Any], at: datetime, ready_at: datetime) -> dict
         "kwh_el_to_ready": round(float(np.sum(p["plan_elec_slot"][:ready])), 2),
         "kwh_th_horizon": round(float(p["plan_q_kwh"]), 1),
         "kwh_el_horizon": round(float(p["plan_kwh"]), 2),
-        "temps_at_ready_c": dict(
+        "temps_at_ready_c": None
+        if ready > on.size  # the horizon ends before ready_at
+        else dict(
             zip(
                 rec["inputs"]["comfort"]["rooms"],
                 (round(float(v), 2) for v in temps[:, ready - 1]),
@@ -375,9 +383,92 @@ def lookahead(
     return out
 
 
+def recovery_replay(
+    d, sp, cfg, decisions, window: vacation.VacationWindow, vs, first_at: datetime
+) -> dict[str, Any]:
+    """Hourly decisions from *first_at* to ``ready_at`` with the recovery check (ADR-0010
+    amendment 2026-12-03): each decision starts from the observer on the measured house (what the
+    live check would have seen on the house's real trajectory, the telemetry gap bridged), with the
+    recorded forecast (its last value held beyond it), helper levels and model parameters, the
+    live observer age (``live_min_observer_slots`` 8) and the measured valve setpoints."""
+    c = override(cfg, ("comfort", "valve_setpoints"), "measured")
+    read = vacation.VacationRead(window)
+    rows: list[dict[str, Any]] = []
+    at = first_at
+    while at < window.ready_at:
+        rec = decisions.get(at.isoformat())
+        if rec is None or not rec.get("inputs", {}).get("t_out"):
+            rows.append({"t0": at.isoformat(), "status": "no_record"})
+            at += timedelta(hours=1)
+            continue
+        inputs = shadow.LiveInputs(regime="comfort", forecast=_forecast(rec, at), vacation=read)
+        model_rec = {"params": rec["model_params"], "model_hash": rec.get("model_hash")}
+        started = time.perf_counter()
+        try:
+            dec = shadow.decide(
+                sp,
+                model_rec,
+                d,
+                c,
+                at,
+                inputs,
+                comfort=_comfort(rec),
+                vacation_settings=vs,
+                min_observer_slots=8,
+            )
+        except ValueError as exc:  # the raw window ends before the horizon does
+            rows.append({"t0": at.isoformat(), "status": "error", "error": str(exc)})
+            at += timedelta(hours=1)
+            continue
+        elapsed = time.perf_counter() - started
+        v = dec["inputs"]["vacation"]
+        solves = (dec.get("plan") or {}).get("solves") or []
+        rows.append(
+            {
+                "t0": at.isoformat(),
+                "elapsed_s": round(elapsed, 2),
+                "solve_s_max": round(max((s["solve_s"] for s in solves), default=0.0), 2),
+                "solve_statuses": sorted({s["status"] for s in solves}),
+                "recovery_check": v.get("recovery_check"),
+                "recovery_start": v.get("recovery_start"),
+                "return_minimum_c": v.get("return_minimum_c"),
+                **_plan_view(dec, at, window.ready_at),
+            }
+        )
+        log.info("%s %s %s", at.isoformat(), v.get("recovery_check"), rows[-1].get("first_heat"))
+        at += timedelta(hours=1)
+    checks = [r for r in rows if r.get("recovery_check")]
+    extended = [r["t0"] for r in checks if r["recovery_check"]["horizon_extended"]]
+    due = [r["t0"] for r in checks if r["recovery_check"]["warmup_due_now"]]
+    heat_now = [
+        r["t0"]
+        for r in rows
+        if r.get("first_heat")
+        and datetime.fromisoformat(r["first_heat"])
+        < datetime.fromisoformat(r["t0"]) + timedelta(hours=1)
+    ]
+    slack = [r["recovery_check"]["slack_hours"] for r in checks]
+    return {
+        "rows": rows,
+        "summary": {
+            "decisions": len(rows),
+            "checked": len(checks),
+            "first_extended": extended[0] if extended else None,
+            "extended_count": len(extended),
+            "first_due_now": due[0] if due else None,
+            "first_heating_now": heat_now[0] if heat_now else None,
+            "min_slack_hours": min((x for x in slack if x is not None), default=None),
+            "max_solve_s": max((r.get("solve_s_max", 0.0) for r in rows), default=None),
+            "max_elapsed_s": max((r.get("elapsed_s", 0.0) for r in rows), default=None),
+        },
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("command", choices=("heat", "lookahead"))
+    ap.add_argument("command", choices=("heat", "lookahead", "recovery"))
+    ap.add_argument("--from", dest="first", default=None, help="recovery: first decision (UTC)")
+    ap.add_argument("--recovery-factor", type=float, default=None, help="recovery: the factor")
     ap.add_argument("--records", required=True, type=Path, help="copied climate_decisions")
     ap.add_argument("--prior", required=True)
     ap.add_argument("--start", required=True, help="first instant of the raw window (UTC)")
@@ -429,7 +520,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         window = vacation.VacationWindow(
             leave, ret, ret - timedelta(minutes=vs.ready_margin_minutes)
         )
-        report["lookahead"] = lookahead(d, sp, cfg, decisions, window, vs, gap[1])
+        if args.command == "lookahead":
+            report["lookahead"] = lookahead(d, sp, cfg, decisions, window, vs, gap[1])
+        else:
+            first = _utc(args.first) if args.first else leave
+            if args.recovery_factor is not None:
+                vs = replace(vs, recovery_factor=args.recovery_factor)
+            report["recovery"] = recovery_replay(d, sp, cfg, decisions, window, vs, first)
     run_id = args.run_id or f"{args.command}-{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
     path = root / OUT_DIR / f"{run_id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)

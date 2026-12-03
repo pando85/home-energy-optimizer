@@ -247,6 +247,9 @@ def test_the_vacation_config_defaults_and_entities():
     assert _parse_vacation({}) == VacationSettings()
     assert VacationSettings().return_penalty_factor == 10.0
     assert _parse_vacation({"return_penalty_factor": 25}).return_penalty_factor == 25.0
+    assert (VS.recovery_factor, VS.recovery_max_horizon_hours) == (1.5, 72)
+    parsed = _parse_vacation({"recovery_factor": 2, "recovery_max_horizon_hours": 60})
+    assert (parsed.recovery_factor, parsed.recovery_max_horizon_hours) == (2.0, 60)
     s = ClimateShadowSettings()
     assert VS.start_entity in s.entities() and VS.end_entity in s.entities()
 
@@ -265,6 +268,10 @@ def test_the_vacation_config_defaults_and_entities():
         {"return_penalty_factor": 0.5},
         {"return_penalty_factor": 5000},
         {"return_penalty_factor": "ten"},
+        {"recovery_factor": 0.9},
+        {"recovery_factor": 6},
+        {"recovery_max_horizon_hours": 12},
+        {"recovery_max_horizon_hours": 96},
         {"unknown": 1},
     ],
 )
@@ -320,12 +327,15 @@ def test_without_a_vacation_the_decision_is_unchanged():
 
 
 def test_away_with_the_return_far_plans_24_h_at_the_guard_without_terminal_term():
-    read = window(T0 - timedelta(days=1), T0 + timedelta(days=5), T0)
+    # a Return at 23:00 local (the floor: the synthetic house cannot reach the hall's day minimum,
+    # which would make the recovery check find the warm-up due now)
+    read = window(T0 - timedelta(days=1), T0 + timedelta(days=5, hours=13), T0)
     normal = _decide(VacationRead(None, None))
     rec = _decide(read)
     assert rec["status"] == "planned"
     assert rec["horizon_hours"] == 24 and rec["terminal"] is False
     assert rec["inputs"]["vacation"]["phase"] == "away"
+    assert rec["inputs"]["vacation"]["recovery_check"]["t_fast_hours"] == 0.0
     # no comfort to hold: the house coasts (the synthetic house stays far above the guard)
     assert rec["plan"]["plan_heat_slots"] < normal["plan"]["plan_heat_slots"]
     assert rec["plan"]["plan_heat_slots"] == 0
