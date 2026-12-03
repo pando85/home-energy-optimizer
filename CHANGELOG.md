@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.23.0](https://github.com/pando85/home-energy-optimizer/tree/v0.23.0) - 2026-12-03
+
+### Added
+
+- climate: Leave vacation days out of the gate and retire comfort_away ([58ce042](https://github.com/pando85/home-energy-optimizer/commit/58ce04216b696e2dab91698640a7f9df3a1667f0))
+- climate: Switch the hot-water control off at Leave and on at ready_at ([2bf775e](https://github.com/pando85/home-energy-optimizer/commit/2bf775e179286bb3c108dfb27dc316147d5acbcd))
+- climate: Plan vacations with a three-node thermal model ([ac8abb4](https://github.com/pando85/home-energy-optimizer/commit/ac8abb4f735548cc41c344d5af9671f6b6b48d7b))
+- climate: Add the vacation recovery check ([032e6c5](https://github.com/pando85/home-energy-optimizer/commit/032e6c523e2faaba9a53e794157979641988474a))
+- service: Forecast an empty-house load for the battery during a vacation ([528df3a](https://github.com/pando85/home-energy-optimizer/commit/528df3a83a25f8eb54941f95fc30ce414f3349d9))
+
+### Fixed
+
+- climate: Debounce the hot-water switch-on after an edited or cancelled vacation window ([a2fa302](https://github.com/pando85/home-energy-optimizer/commit/a2fa302b8c7b75c157df768df5098b3263afa056))
+
 ## [v0.22.0](https://github.com/pando85/home-energy-optimizer/tree/v0.22.0) - 2026-12-03
 
 ### Added
