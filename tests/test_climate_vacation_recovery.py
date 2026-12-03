@@ -90,12 +90,23 @@ def test_the_slack_is_the_latest_start_minus_now():
     assert chk.t_fast_hours == 3.0
     assert chk.latest_start == NOW + timedelta(hours=10 - 1.5 * 3)
     assert chk.slack_hours == pytest.approx(5.5)
+    # the margin has no factor: 10 h left, 3 h of full heating
+    assert chk.margin_hours == pytest.approx(7.0)
     # a larger factor moves the latest start earlier, past now: negative slack
     late = _check(Ramp(), _window(4.0), factor=2.0)
     assert late.slack_hours == pytest.approx(-2.0)
     d = late.to_dict()
     assert d["t_fast_hours"] == 3.0 and d["slack_hours"] == -2.0 and d["reachable"] is True
     assert d["latest_start"] == (NOW - timedelta(hours=2)).isoformat()
+    # late for the planning margin, but full heating from now still arrives 1 h early
+    assert d["margin_hours"] == 1.0
+
+
+def test_the_margin_is_negative_only_when_full_heating_from_now_arrives_late():
+    on_time = _check(Ramp(), _window(3.0))  # 3 h of full heating, 3 h left
+    assert on_time.margin_hours == pytest.approx(0.0) and on_time.slack_hours < 0
+    late = _check(Ramp(), _window(2.0))
+    assert late.margin_hours == pytest.approx(-1.0)
 
 
 def test_the_warm_up_heats_at_the_highest_level_and_never_in_dhw_slots():
@@ -123,9 +134,9 @@ def test_an_unreachable_return_comfort_never_fits():
     chk = _check(Ramp(rate=0.0), _window(100.0))
     assert chk is not None and not chk.reachable
     assert chk.t_fast_hours is None and chk.latest_start is None
-    assert chk.slack_hours == -math.inf
+    assert chk.slack_hours == -math.inf and chk.margin_hours == -math.inf
     d = chk.to_dict()
-    assert d["slack_hours"] is None and d["reachable"] is False
+    assert d["slack_hours"] is None and d["margin_hours"] is None and d["reachable"] is False
 
 
 def test_without_an_observer_state_there_is_no_check():
@@ -259,6 +270,7 @@ def test_a_reachable_warm_up_far_from_the_return_changes_nothing_but_is_recorded
     chk = rec["inputs"]["vacation"]["recovery_check"]
     assert chk["reachable"] and chk["t_fast_hours"] == 0.0
     assert chk["slack_hours"] > 100 and chk["factor"] == 1.5
+    assert chk["margin_hours"] == chk["slack_hours"]  # t_fast 0: the factor changes nothing
     assert not chk["horizon_extended"] and not chk["warmup_due_now"]
     assert rec["horizon_hours"] == 24 and rec["terminal"] is False
     assert rec["plan"]["plan_heat_slots"] == 0
@@ -326,18 +338,19 @@ def _view(phase_now: datetime, check):
     return vacation.view(VacationRead(w), phase_now, guard_c=12.0, recovery_check=check)
 
 
-def _slack_samples(view):
+def _slack_samples(view, name="vacation_recovery_slack_hours"):
     from battery_optimizer.service.metrics import _climate_plan_families
 
     mode = plan_export.resolve_mode("live", "off", live_allowed=True)
     fams = _climate_plan_families(
         {"mode": mode, "state": "no_plan", "summary": None, "vacation": view}
     )
-    (fam,) = [f for f in fams if f.name.endswith("vacation_recovery_slack_hours")]
+    (fam,) = [f for f in fams if f.name.endswith(name)]
     return [s.value for s in fam.samples]
 
 
-CHECK = recovery.RecoveryCheck(10.0, NOW + timedelta(hours=40), 40.0, 1.5).to_dict()
+CHECK = recovery.RecoveryCheck(10.0, NOW + timedelta(hours=40), 40.0, 1.5, 45.0).to_dict()
+MARGIN = "vacation_recovery_margin_hours"
 
 
 def test_the_slack_gauge_has_a_sample_only_with_a_check_before_ready_at():
@@ -349,6 +362,19 @@ def test_the_slack_gauge_has_a_sample_only_with_a_check_before_ready_at():
     assert _slack_samples(_view(NOW, never)) == [-math.inf]
 
 
+def test_the_margin_gauge_follows_the_same_rules_as_the_slack():
+    assert _slack_samples(_view(NOW, CHECK), MARGIN) == [45.0]
+    assert _slack_samples(_view(NOW, None), MARGIN) == []
+    ready = _view(NOW + timedelta(days=3, hours=-1), CHECK)
+    assert _slack_samples(ready, MARGIN) == []
+    never = recovery.RecoveryCheck(None, None, -math.inf, 1.5).to_dict()
+    assert _slack_samples(_view(NOW, never), MARGIN) == [-math.inf]
+    # a record from before the margin existed: no margin sample, the slack still has one
+    old = {k: v for k, v in CHECK.items() if k != "margin_hours"}
+    assert _slack_samples(_view(NOW, old), MARGIN) == []
+    assert _slack_samples(_view(NOW, old)) == [40.0]
+
+
 def test_the_job_serves_the_latest_check_with_the_slack_at_now(tmp_path):
     from test_climate_vacation import _job
 
@@ -358,6 +384,8 @@ def test_the_job_serves_the_latest_check_with_the_slack_at_now(tmp_path):
     later = NOW + timedelta(hours=3)
     got = job.vacation_recovery_check(w, later)
     assert got is not None and got["slack_hours"] == 37.0 and got["t_fast_hours"] == 10.0
+    # the margin at now: ready_at (now + 72 h) - 3 h - t_fast 10 h
+    assert got["margin_hours"] == 59.0
     other = VacationWindow(w.start, w.end + timedelta(days=1), w.ready_at)
     assert job.vacation_recovery_check(other, later) is None
     job.plan = {"inputs": {"vacation": {**w.to_dict(), "recovery_check": None}}}

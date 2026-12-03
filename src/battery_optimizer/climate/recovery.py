@@ -17,6 +17,10 @@ and ``slack = latest_start - now`` (:func:`check`):
   (:func:`planning_window`), so the plan heats towards it at once, and again every hour while the
   slack stays at or below zero.
 
+The factor is a planning margin.  Whether the return comfort can still be reached at all is the
+**margin** ``(ready_at - now) - t_fast`` (factor 1): negative when even heating at full from now
+would arrive late, which a plan that starts its warm-up by its own model never needs.
+
 The check reads the plan's decision inputs (``mpc_replay.decision_inputs``: the model, the
 observer state, the exogenous series and the DHW mask) through one function (:func:`check`), so a
 different planning model for vacations changes the plan and the check together.  A warm-up that
@@ -68,6 +72,9 @@ class RecoveryCheck:
     #: ``latest_start - now`` in hours (negative: late); ``-inf`` when unreachable.
     slack_hours: float
     factor: float
+    #: ``(ready_at - now) - t_fast`` in hours (factor 1; negative: full heating from now arrives
+    #: late); ``-inf`` when unreachable.
+    margin_hours: float = -math.inf
     #: The decision's horizon was extended to the return.
     horizon_extended: bool = False
     #: No horizon up to the cap covers ``ready_at`` and the slack is gone: heat towards the return
@@ -85,6 +92,9 @@ class RecoveryCheck:
             if self.latest_start is None
             else self.latest_start.astimezone(UTC).isoformat(),
             "slack_hours": round(self.slack_hours, 2) if math.isfinite(self.slack_hours) else None,
+            "margin_hours": round(self.margin_hours, 2)
+            if math.isfinite(self.margin_hours)
+            else None,
             "reachable": self.reachable,
             "factor": float(self.factor),
             "horizon_extended": bool(self.horizon_extended),
@@ -158,7 +168,10 @@ def check(
     if t_fast is None:
         return RecoveryCheck(None, None, -math.inf, float(factor))
     latest = window.ready_at - timedelta(hours=float(factor) * t_fast)
-    return RecoveryCheck(t_fast, latest, (latest - now).total_seconds() / 3600.0, float(factor))
+    left = (window.ready_at - now).total_seconds() / 3600.0
+    return RecoveryCheck(
+        t_fast, latest, (latest - now).total_seconds() / 3600.0, float(factor), left - t_fast
+    )
 
 
 def plan_horizon(

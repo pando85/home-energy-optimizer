@@ -650,9 +650,9 @@ class ClimateShadowJob:
     def vacation_recovery_check(
         self, window: vacation.VacationWindow | None, now: datetime
     ) -> dict[str, Any] | None:
-        """The latest plan's recovery check of *window* with its slack taken at *now*
-        (``latest_start - now``), else ``None`` (no check in that decision: never a comfortable
-        value)."""
+        """The latest plan's recovery check of *window* with its slack (``latest_start - now``)
+        and margin (``ready_at - now - t_fast``) taken at *now*, else ``None`` (no check in that
+        decision: never a comfortable value)."""
         if window is None:
             return None
         v = ((self.plan or {}).get("inputs") or {}).get("vacation")
@@ -665,6 +665,9 @@ class ClimateShadowJob:
         if out.get("latest_start"):
             latest = datetime.fromisoformat(out["latest_start"])
             out["slack_hours"] = round((latest - now).total_seconds() / 3600.0, 2)
+        if out.get("t_fast_hours") is not None:
+            left = (window.ready_at - now).total_seconds() / 3600.0
+            out["margin_hours"] = round(left - float(out["t_fast_hours"]), 2)
         return out
 
     def vacation_return_minimum(
