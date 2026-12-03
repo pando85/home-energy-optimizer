@@ -52,7 +52,7 @@
             }
           }
         },
-        "away": {"type": ["boolean", "null"], "description": "Away mode at the decision (every room planned at its floor + 0.5 K); null when unknown."},
+        "away": {"type": ["boolean", "null"], "deprecated": true, "description": "Deprecated: always null since 2026-12-03 (the comfort_away helper was retired for the vacation mode, ADR-0010). Kept because a v1 field cannot be removed; ignore it and read inputs.vacation."},
         "weather": {"enum": ["forecast", "persistence", null], "description": "Outdoor temperature over the horizon: the issued forecast, or the last reading held."},
         "vacation": {"$ref": "#/$defs/vacation", "description": "The owner's vacation window at the decision (ADR-0010); phase none without one."}
       }

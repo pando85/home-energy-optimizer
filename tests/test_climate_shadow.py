@@ -371,13 +371,13 @@ def _perturbed_after(t0):
     return data
 
 
-def test_the_plan_helper_and_away_reach_the_plan():
+def test_the_plan_helper_reaches_the_plan():
     sp = prior()
     t0 = MIDNIGHT + timedelta(hours=10)
     d = live_data(t0)
     window = {"start": "2026-11-16T12:00:00+01:00", "end": "2026-11-16T13:00:00+01:00"}
     plan = _plan(day="2026-11-16", **window, forced=True, target_written=True, done=None)
-    inputs = shadow.LiveInputs(regime="comfort", dhw_plan=plan, away=True)
+    inputs = shadow.LiveInputs(regime="comfort", dhw_plan=plan)
     rec = shadow.decide(sp, model_rec(sp), d, MPC, t0, inputs, settings=SETTINGS)
     assert rec["inputs"]["weather"] == "persistence"  # no forecast archived
     # today's slots from the plan, tomorrow's from yesterday's measured DHW (04:00 local)
@@ -389,11 +389,10 @@ def test_the_plan_helper_and_away_reach_the_plan():
         sp, model_rec(sp), d, MPC, t0, replace(inputs, dhw_plan=done), settings=SETTINGS
     )
     assert rec["inputs"]["dhw_slots"] == [72]
-    floor = MPC.comfort.floor_c + MPC.comfort.setpoint_margin_k
-    assert all(v == floor for row in rec["inputs"]["setpoints"] for v in row)
+    assert "away" not in rec["inputs"]  # comfort_away is retired (ADR-0010)
 
 
-def test_without_away_the_day_room_gets_its_optimum_start_setpoint():
+def test_the_day_room_gets_its_optimum_start_setpoint():
     sp = prior()
     t0 = MIDNIGHT  # Monday 00:00: the 12:00 window, leads of hours before it
     d = live_data(t0)
@@ -601,20 +600,8 @@ def test_helper_values_reach_the_plan_inputs_and_are_recorded():
     assert c["rooms"] == rooms and c["floor_c"][off] == 22.0
     assert c["day_min_c"][rooms.index("bedroom")] == 22.5
     assert c["from_helpers"] == {"floor": ["office_t"], "day_min": ["bedroom"]}
-    # the floor setpoint of office_t is 22.0 + margin at every slot; away uses the helper floors
+    # the floor setpoint of office_t is 22.0 + margin at every slot
     assert set(rec["inputs"]["setpoints"][off]) == {22.5}
-    away = shadow.decide(
-        sp,
-        model_rec(sp),
-        d,
-        SCHEDULE,
-        t0,
-        replace(legacy, away=True),
-        settings=SETTINGS,
-        comfort=live,
-    )
-    for i, row in enumerate(away["inputs"]["setpoints"]):
-        assert set(row) == ({22.5} if i == off else {21.5})
 
 
 # ---------------------------------------------------------------------------

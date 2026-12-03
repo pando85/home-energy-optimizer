@@ -541,7 +541,9 @@ Semantics: [Service config overrides](configuration.md#service-config-overrides)
 ## `climate-shadow-report`
 
 Prints the preregistered section-A gate report of the [climate shadow](service.md#climate-shadow-track-b2)
-from the records the service persisted (`climate_scores`, `climate_days`); nothing is fetched.
+from the records the service persisted (`climate_scores`, `climate_days`, `climate_vacations`); nothing is fetched.
+The local days of every recorded vacation window, Leave day to Return day inclusive, are left out of every score
+(declared deviation 2 of the preregistration) and listed in the report.
 
 ```bash
 battery-optimizer climate-shadow-report [--data-dir <store>] [--service-config <yaml>] \

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -250,3 +251,92 @@ def test_the_cli_prints_the_gate_report_from_the_store(tmp_path, capsys):
     assert "## legacy window: UNDETERMINED" in capsys.readouterr().out
     assert cli.main([*args, "--mpc-config-sha256", "0" * 64, "--all-lineages"]) == 0
     assert "## legacy window: PASS" in capsys.readouterr().out
+
+
+MADRID = ZoneInfo("Europe/Madrid")
+
+
+def test_vacation_days_run_from_the_leave_day_to_the_return_day_inclusive():
+    # Leave 2026-11-25 00:00 local, Return 2026-12-02 22:00 local (UTC+1)
+    start = datetime(2026, 11, 24, 23, 0, tzinfo=UTC)
+    end = datetime(2026, 12, 2, 21, 0, tzinfo=UTC)
+    days = g.vacation_days([(start, end)], MADRID)
+    assert min(days) == date(2026, 11, 25) and max(days) == date(2026, 12, 2)
+    assert len(days) == 8
+    # a window cancelled before its Leave never began: no day
+    assert g.vacation_days([(start, start)], MADRID) == frozenset()
+    # a window cancelled on its second day is closed there
+    assert g.vacation_days([(start, datetime(2026, 11, 26, 10, 0, tzinfo=UTC))], MADRID) == {
+        date(2026, 11, 25),
+        date(2026, 11, 26),
+    }
+
+
+def test_vacation_days_are_left_out_of_every_score_and_the_valid_day_count():
+    scores, days = _records(date(2026, 11, 1), 50, "legacy")
+    # the days 10 to 17 are a vacation, and their scores are far off
+    for r in scores[10:18]:
+        r["room_mean"]["h6"]["heat"] = 5.0
+        r["accuracy"]["day"]["q_pred_kwh"] = 40.0
+    off = g.evaluate(scores, days)["windows"]["legacy"]
+    assert off["criteria"]["rmse_6h"] == "FAIL" and off["valid_heating_days"] == 50
+    skip = g.vacation_days(
+        [(datetime(2026, 11, 11, 0, 0, tzinfo=UTC), datetime(2026, 11, 18, 12, 0, tzinfo=UTC))],
+        UTC,
+    )
+    report = g.evaluate(scores, days, vacation_days=skip)
+    win = report["windows"]["legacy"]
+    assert win["valid_heating_days"] == 50 - 8 and win["origins"] == 42
+    assert win["metrics"]["rmse_6h"] == pytest.approx(0.2)
+    assert win["metrics"]["daily_heat_mdape"] == pytest.approx(0.1)
+    assert win["verdict"] == "PASS"
+    assert report["vacation_days_excluded"][0] == "2026-11-11"
+    assert len(report["vacation_days_excluded"]) == 8
+    assert "vacation days left out" in g.render_markdown(report)
+    assert g.evaluate(scores, days)["vacation_days_excluded"] == []
+
+
+def test_the_cli_leaves_the_recorded_vacation_days_out(tmp_path, capsys):
+    import json
+
+    from battery_optimizer import cli
+    from battery_optimizer.climate.mpc_config import load_mpc_config
+    from battery_optimizer.service.sink import ShadowSink
+
+    data = tmp_path / "data"
+    sink = ShadowSink(data)
+    scores, days = _records(date(2026, 11, 1), 50, "legacy")
+    sha = load_mpc_config(PREREG.parents[2] / "config" / "climate-mpc.yaml").sha256
+    for k, s in enumerate(scores):
+        s["mpc_config_sha256"] = sha
+        if 10 <= k < 18:
+            s["room_mean"]["h6"]["heat"] = 5.0
+        at = datetime.fromisoformat(s["local_day"] + "T12:00:00+00:00")
+        sink.append_climate("climate_scores", at, s)
+    for d in days:
+        at = datetime.fromisoformat(d["day"] + "T12:00:00+00:00")
+        sink.append_climate("climate_days", at, d)
+    leave = datetime(2026, 11, 11, 0, 0, tzinfo=UTC)
+    open_window = {
+        "kind": "climate_vacation",
+        "start": leave.isoformat(),
+        "end": datetime(2026, 11, 30, tzinfo=UTC).isoformat(),
+        "ready_at": datetime(2026, 11, 29, tzinfo=UTC).isoformat(),
+        "closed": False,
+        "written_at": leave.isoformat(),
+    }
+    sink.append_climate("climate_vacations", leave, open_window)
+    closed = {  # the owner cancelled on 2026-11-18: the effective end replaces the planned one
+        **open_window,
+        "end": datetime(2026, 11, 18, 12, 0, tzinfo=UTC).isoformat(),
+        "closed": True,
+        "written_at": datetime(2026, 11, 18, 12, 0, tzinfo=UTC).isoformat(),
+    }
+    sink.append_climate("climate_vacations", datetime(2026, 11, 18, 12, tzinfo=UTC), closed)
+    service = Path(__file__).resolve().parents[1] / "config" / "service.yaml"
+    args = ["climate-shadow-report", "--data-dir", str(data), "--service-config", str(service)]
+    assert cli.main([*args, "--format", "json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    win = report["windows"]["legacy"]
+    assert win["verdict"] == "PASS" and win["origins"] == 50 - 8
+    assert len(report["vacation_days_excluded"]) == 8

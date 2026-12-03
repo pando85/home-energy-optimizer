@@ -1731,8 +1731,16 @@ def cmd_shadow_report(args: argparse.Namespace) -> int:
 
 def cmd_climate_shadow_report(args: argparse.Namespace) -> int:
     """Section-A gates of the climate shadow from its persisted scores and day records."""
+    from zoneinfo import ZoneInfo
+
+    from battery_optimizer.climate.config import load_climate_config
     from battery_optimizer.climate.mpc_config import MpcConfigError, load_mpc_config
-    from battery_optimizer.climate.shadow_gates import SEASON_END, evaluate, render_markdown
+    from battery_optimizer.climate.shadow_gates import (
+        SEASON_END,
+        evaluate,
+        render_markdown,
+        vacation_days,
+    )
     from battery_optimizer.paths import resolve_data_dir
     from battery_optimizer.service.climate_shadow import RECORDS_SINCE, config_paths, read_records
     from battery_optimizer.service.config import (
@@ -1765,12 +1773,24 @@ def cmd_climate_shadow_report(args: argparse.Namespace) -> int:
             except MpcConfigError as exc:
                 print(f"climate-shadow-report: {exc}; pass --mpc-config-sha256", file=sys.stderr)
                 return 1
+    # vacation days are left out of every score (preregistration, declared deviation 2); a later
+    # record of a window (its close at a cancel or change) replaces the earlier one
+    windows: dict[datetime, datetime] = {}
+    for rec in sorted(
+        read_records(root, "climate_vacations", since, until), key=lambda r: r.get("written_at", "")
+    ):
+        try:
+            windows[datetime.fromisoformat(rec["start"])] = datetime.fromisoformat(rec["end"])
+        except KeyError, TypeError, ValueError:
+            continue
+    tz = ZoneInfo(load_climate_config(config_paths(config)[0]).timezone)
     report = evaluate(
         scores,
         read_records(root, "climate_days", since, until),
         go_live=config.climate_shadow.go_live,
         prior_id=prior_id,
         mpc_config_sha256=mpc_sha,
+        vacation_days=vacation_days(windows.items(), tz),
     )
     if args.format == "json":
         print(json.dumps(report, indent=2, sort_keys=True))

@@ -283,7 +283,9 @@ def build_plan(
         },
         "inputs": {
             "comfort": comfort,
-            "away": inputs.get("away"),
+            # deprecated, always null: comfort_away was retired for the vacation mode (ADR-0010);
+            # a v1 field cannot be removed (docs/climate-plan-contract.md)
+            "away": None,
             "weather": inputs.get("weather"),
             "vacation": _vacation(inputs.get("vacation")),
         },

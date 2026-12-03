@@ -910,7 +910,7 @@ class ShadowService:
         def state(entity: str | None) -> EntityState | None:
             return self.store.get(entity) if entity else None
 
-        reg, dhw, away = state(s.regime_entity), state(s.dhw_plan_entity), state(s.away_entity)
+        reg, dhw = state(s.regime_entity), state(s.dhw_plan_entity)
         regime_state = reg.state if reg else None
         if self.config.climate_actuation.mode == "live" and s.mode_entity:
             # The optimizer is the deployed controller: the owner's select says whether it is in
@@ -935,9 +935,6 @@ class ShadowService:
             regime=regime,
             regime_state=regime_state,
             dhw_plan=dhw.state if dhw is not None and dhw.available else None,
-            away=(away.state.strip().lower() == "on")
-            if away is not None and away.available
-            else None,
             vacation=self.vacation_read(now),
         )
 

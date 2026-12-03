@@ -35,7 +35,7 @@
         "day_min_from_helper": false
       }
     },
-    "away": false,
+    "away": null,
     "weather": "forecast",
     "vacation": {
       "phase": "none",

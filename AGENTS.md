@@ -46,6 +46,12 @@ just release           # cut a release (see the release skill)
 - Never edit `CHANGELOG.md` by hand and never create tags: `just release` and CI do it.
   Read `.opencode/skills/release/SKILL.md` before any release work.
 - Behavioral changes need tests. Keep the smallest correct diff.
+- Model releases (climate/vacation work): no shadow runs or waiting periods. A new model ships behind a config
+  switch and is used in production at the next real event (a vacation); offline checks on existing data are
+  sanity checks that catch a clearly broken model, not a bar for perfection. After each event the follow-up
+  analysis (`hack/climate_vacation_followup.py`) drives the next fix release. Safety nets: 12 degC guard,
+  recovery-slack alert, late-warm-up alert, 2 h margin, config-switch rollback. Owner policy of 2026-12-03:
+  [ADR-0010 amendment](docs/adr/0010-vacation-mode.md#amendment-2026-12-03-post-vacation-plan).
 - Component records: a PR that changes a component's behaviour or calibration, or reflects a plant or
   control change, updates its page in `docs/components/` and the regime log, then either runs the page's
   recalibration or marks the dependent components `stale` (see `docs/components/README.md`).

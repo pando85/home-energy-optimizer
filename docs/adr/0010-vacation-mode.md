@@ -201,8 +201,8 @@ What to collect on this vacation (most of it is already recorded; the gaps are m
 ## Data from the first vacation
 
 The first window (Leave 2026-11-25 00:00, Return 2026-12-02 22:00 local, [regime log](../components/regime-log.md))
-lost the heat-pump telemetry from 2026-11-26 about 07:55 UTC to 2026-12-01 about 07:39 UTC, so the 48 h look-ahead
-and the vacation hold never ran live and the warm-up started as the safe-state fallback. Follow-up analysis of
+lost the heat-pump telemetry from 2026-11-26 about 08:21 to 08:30 UTC (the last updates of its topics) to
+2026-12-01 about 07:39 UTC, so the 48 h look-ahead and the vacation hold never ran live and the warm-up started as the safe-state fallback. Follow-up analysis of
 2026-12-03 (private outputs in the data dir; `hack/climate_vacation_followup.py`, `hack/absence_analysis.py`):
 
 - **The plans under-predicted the delivered heat by about 1.7x, and the cause is the valve input, not the heat
@@ -263,8 +263,8 @@ Agreed directions, not built:
 - **Data-driven guard:** room humidity sensors, then a damp/mould limit computed from indoor humidity instead of
   the fixed 12 degC.
 - **Gate exclusion:** write the declared deviation into the preregistration and leave vacation days out of the
-  comfort and energy scores.
-- **Retire `comfort_away`:** remove `climate_shadow.entities.away` and `inputs.away`.
+  comfort and energy scores (done, [amendment 2026-12-03 (post-vacation plan)](#amendment-2026-12-03-post-vacation-plan)).
+- **Retire `comfort_away`:** remove `climate_shadow.entities.away` and `inputs.away` (done, same amendment).
 - **Hot water:** recommended: move DHW into the optimizer (one writer of the heat pump, ADR-0009; DHW and space
   heating share the compressor; reheat by COP, not price, under ADR-0006, the battery covers price). The
   alternative, retiring AppDaemon `dhw_control.py` and letting the optimizer switch DHW off, needs a new allowlisted
@@ -401,3 +401,42 @@ workstation, so they are upper-bound-ish and noisy; the 72 h numbers are the lea
 
 **Open.** The model's own error (the warm-up predicted 1 to 2 K too slow) is not addressed here: a firm target makes
 the plan heat as hard as the model thinks it can, and the model's heat law is being recalibrated separately.
+
+## Amendment 2026-12-03 (post-vacation plan)
+
+Owner decision 2026-12-03, after the analysis of the first vacation ([data](#data-from-the-first-vacation)). It
+records the approved order of work and the release policy for models; the phases are agreed directions, not built,
+except phase A.
+
+### Phases
+
+- **Phase A: doc corrections, gate exclusion, retire `comfort_away` (this change).** The telemetry hang is dated
+  2026-11-26 about 08:21 to 08:30 UTC (the last updates of its topics), not 07:55. Vacation days (the local days
+  from the Leave day to the Return day inclusive of every recorded window) are left out of the gate's scores:
+  declared deviation 2 of the [preregistration](../planning/climate-preregistration-2026-27.md#6-declared-deviations-after-go-live),
+  implemented in `shadow_gates` and read from `climate_vacations`. `climate_shadow.entities.away` and the
+  decision's `inputs.away` are removed; the ClimatePlan v1 field `inputs.away` stays, deprecated and always `null`,
+  because the [contract](../climate-plan-contract.md) never removes a v1 field.
+- **Phase B: recovery check.** At every decision during an absence, simulate the fastest warm-up (maximum
+  heating) from the current state. Latest start = `ready_at` - fastest warm-up x 1.5; slack = latest start - now.
+  Extend the horizon, up to 72 h, to cover `ready_at` when the warm-up would not fit in the 48 h look-ahead.
+  Metric `battery_optimizer_climate_vacation_recovery_slack_hours` and a homelab alert when the slack is below 6 h.
+- **Phase C: a new thermal model for vacation planning.** A third, slow walls node (air-walls-outdoor plus a
+  direct air-outdoor path); measured internal gains (the servers circuit and the base load) and solar instead of
+  the constant `q0`; the heat capacity from the unit's datasheet capacity table with one fitted scale, biased low;
+  the observer state persisted across restarts and propagated over gaps. Fitted jointly on the six absences'
+  coasting, the 12-01 and 12-02 warm-ups and the live days. Behind a config switch, on for vacations; normal days
+  and the preregistered gate keep the current model.
+- **Phase D: hot water and the load forecast.** The optimizer turns the AppDaemon hot-water switch off at Leave and
+  on at `ready_at`; an empty-house load profile for the battery planner during a vacation. Optional, later: a
+  lowered tank target or holiday mode with sterilization and a reheat by `ready_at` (needs a new allowlisted write
+  and an owner sterilization policy); full DHW in the optimizer (its own ADR); a humidity-based guard once the
+  sensors exist.
+
+### Release policy (owner, 2026-12-03)
+
+No shadow runs or waiting periods for new models. A new model ships behind a config switch and is used in
+production at the next real event (a vacation). Offline checks on existing data are pre-release sanity checks that
+catch a clearly broken model, not a bar for perfection. After each event the follow-up analysis
+(`hack/climate_vacation_followup.py`) drives the next fix release. The safety nets are the 12 degC guard, the
+recovery-slack alert, the late-warm-up alert, the 2 h margin and the config switch as the rollback.
