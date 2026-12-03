@@ -517,6 +517,15 @@ climate_shadow:
   # prediction from the 8-slot state was within 0.1 K of the long-running one.  Such a warm start is
   # recorded (origin.warm_start) and never scored; the replay, the gates and the scoring keep 96.
   live_min_observer_slots: 8
+  # Plausibility bounds of the weekly ua/q0 refit (climate/refit_guard.py, ADR-0010 amendment
+  # 2026-12-03 "refit guard"): a candidate more than max_change (a fraction) from the last accepted
+  # refit, or more than max_prior_deviation from the season prior, is rejected: the last parameters
+  # stay, the rejection is recorded (climate_refit_rejections, /status refit_rejected) and the
+  # candidate is retried once a day.
+  refit_guard:
+    enabled: true
+    max_change: 0.5
+    max_prior_deviation: 1.0
   # Freshness of the heat pump's telemetry (climate/hp_telemetry.py): where the newest HA
   # last_updated of these entities (Prometheus hass_last_updated_time_seconds) is older than
   # max_age_minutes (15 to 360) at a slot's end, every heat-pump input of the decision is unknown in

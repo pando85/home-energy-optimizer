@@ -29,6 +29,7 @@ from test_climate_actuator import world as actuator_world
 
 from battery_optimizer.climate import plan_export, shadow, shadow_gates, vacation
 from battery_optimizer.climate.mpc_config import override
+from battery_optimizer.climate.refit_guard import RefitGuard
 from battery_optimizer.climate.vacation import VacationRead, VacationSettings, VacationWindow
 from battery_optimizer.service.climate_actuator import HEAT_OFF, HEAT_ON, ClimateActuator
 from battery_optimizer.service.climate_shadow import ClimateShadowJob
@@ -521,6 +522,8 @@ def _refit_job(tmp_path, *, window_days=14, vacation_settings=None):
     job = _job(tmp_path)
     job._loaded = True
     job.cfg = override(MPC, ("model", "reestimate", "window_days"), window_days)
+    # the synthetic house fits to the parameter bounds: the plausibility guard has its own tests
+    job.settings = replace(job.settings, refit_guard=RefitGuard(enabled=False))
     if vacation_settings is not None:
         job.settings = replace(job.settings, vacation=vacation_settings)
     job.model = {"valid_from": "2026-11-01", "model_hash": "old", "params": {}}

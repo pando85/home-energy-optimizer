@@ -70,7 +70,7 @@ the model and not the weather forecast. Metrics are prefixed `battery_optimizer_
 | Bias per lead, K (6 h at most 0.15) | `abs_bias_kelvin{window,horizon}` (absolute mean error) |
 | Daily heat-delivery error (median APE at most 15%) | `daily_heat_mdape_ratio{window}` |
 | Data behind the verdict | `origins{window,horizon}`, `valid_weeks{window}` (6 needed, else UNDETERMINED), `gate{window,criterion,status}` for the six criteria and the verdict |
-| Refit freshness | `last_refit_timestamp_seconds`, `sum by (result) (increase(refits_total[7d]))` (`refitted`, `prior_kept`); `/status` `climate_shadow.refit_paused` (`vacation_too_few_days`: fewer than 10 valid days after the vacation exclusion, the last refit stays) |
+| Refit freshness | `last_refit_timestamp_seconds`, `sum by (result) (increase(refits_total[7d]))` (`refitted`, `prior_kept`); `result="rejected"` (the refit guard kept the last parameters, `climate_refit_rejections`, `/status` `climate_shadow.refit_rejected`); `/status` `climate_shadow.refit_paused` (`vacation_too_few_days`: fewer than 10 valid days after the vacation exclusion, the last refit stays) |
 | The quantity predicted | room means of `hass_climate_current_temperature_celsius{entity=~"climate.thermostat_(bedroom\|hall_kitchen\|office_t)"}` |
 
 Not yet measured: the error per room (only the room mean is scored; the four thermostat rooms are a private

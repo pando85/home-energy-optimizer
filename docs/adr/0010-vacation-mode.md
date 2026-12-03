@@ -637,6 +637,40 @@ valid days) `ua` 0.129 and `q0` 0.894. Refits on clean windows in the same data 
 expected to shift the parameters visibly, and the settling day could not be checked (the data ends on the first
 day after the Return). Both are read at the next vacation follow-up (every refit is a `climate_models` record).
 
+## Amendment 2026-12-03 (refit guard)
+
+**What was asked.** The first refit with the vacation days out gave `ua` 0.129 and `q0` 0.894 against 0.057 to
+0.092 and 0.24 to 0.48 on clean 28-day windows of the same data. Checked offline on the cached live window:
+
+1. **The window is clean.** The 20 days are 2026-11-05 to 2026-11-24, all complete and in a heating month; no
+   2026-12-03, no partial, post-gap or warm-up day (11-25 to 12-02 are the vacation days, the Return day and the
+   settling day are out).
+2. **No segment crosses the exclusion.** The fit's 48 h segments live inside one window of two local days of the
+   training mask and start where the slot before has a measured air temperature, so none spans excluded days
+   (14 segments, 11 to 48 h).
+3. **The exclusion code is not the cause.** The same days as a plain window with no exclusion logic (the refit at
+   2026-11-25 on 20 days, 11-05 to 11-24) give the identical `ua` 0.1289, `q0` 0.8938.
+4. **The cause is the model.** `ua` and `q0` trade off along a nearly flat valley: on these days the simulation
+   RMSE of the air is 0.2384 K at (0.129, 0.894), 0.2500 K at the prior (0.079, 0.315), 0.2541 K at the live
+   parameters (0.074, 0.378), 0.2499 K at (0.100, 0.500). A 4.6 % better fit moves `ua` +73 % and `q0` +136 % along
+   the valley (the equilibrium offset `q0/ua` goes from 5 to 6.9 K). The window is mild days (outdoor 8 to 16 degC)
+   with the heat three times higher after the optimizer took over on 11-18, so little constrains the pair. The
+   28-day windows that gave the calmer values also held the days before. It is a poorly
+   identified window, not a defect of the code, and it would have been applied to normal-day comfort control and
+   to the gated model.
+
+**Decision.** The refit has plausibility bounds (`climate/refit_guard.py`, `climate_shadow.refit_guard`, on by
+default): a candidate whose `ua` or `q0` is more than `max_change` (0.5) from the last accepted refit (the prior
+while there is none; the scale is at least half the prior's value), or more than `max_prior_deviation` (1.0)
+from the season prior, is **rejected**. The last parameters stay, a record goes to `climate_refit_rejections`
+(day, reasons, candidate, window, the hash that stays), `/status` `climate_shadow.refit_rejected` shows it, the
+counter `climate_shadow_refits_total{result="rejected"}` counts it, and the candidate is retried once a day (the
+data changes daily; a restart repeats at most one record). With no model yet the prior stands in, `refitted:
+false` and `guard_rejected` in its record. On the cached data the bounds reject this candidate (+73 %, +136 %
+and +183 % from the prior) and accept every clean-window refit (from -37 % to +27 % of the live
+parameters). The valley is not removed, only fenced: if the bounds reject for weeks the parameters stay at the last
+accepted refit and the rejections say how far the data wants to go; read at the next vacation follow-up.
+
 ## Amendment 2026-12-03 (forecast history leaves the vacation days)
 
 **Problem.** The battery planner's normal forecast is the trailing 28-day same-slot mean. After the Return it still

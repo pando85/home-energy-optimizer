@@ -62,6 +62,7 @@ CLIMATE_KINDS = (
     "climate_days",
     "climate_models",
     "climate_vacations",
+    "climate_refit_rejections",
 )
 
 
