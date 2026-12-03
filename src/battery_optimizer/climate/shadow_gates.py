@@ -122,16 +122,20 @@ def window_of(day: date, regime: str | None, go_live: date | None) -> str | None
     return None
 
 
-def vacation_days(windows: Iterable[tuple[datetime, datetime]], tz: tzinfo) -> frozenset[date]:
+def vacation_days(
+    windows: Iterable[tuple[datetime, datetime]], tz: tzinfo, *, settle_days: int = 0
+) -> frozenset[date]:
     """The local days of *tz* overlapping the recorded vacation windows ``(start, end)``, the Leave
-    day to the Return day inclusive.  *end* is the effective end (a cancelled window is closed at
-    the cancel).  A window that never began (``end <= start``, cancelled before its Leave) has no
-    day."""
+    day to the Return day inclusive, plus *settle_days* more after the Return day (the gate keeps
+    0; the weekly refit leaves the day after the Return out, ADR-0010).  *end* is the effective end
+    (a cancelled window is closed at the cancel).  A window that never began (``end <= start``,
+    cancelled before its Leave) has no day."""
     days: set[date] = set()
     for start, end in windows:
         if end <= start:
             continue
-        day, last = start.astimezone(tz).date(), end.astimezone(tz).date()
+        day = start.astimezone(tz).date()
+        last = end.astimezone(tz).date() + timedelta(days=max(0, settle_days))
         while day <= last:
             days.add(day)
             day += timedelta(days=1)

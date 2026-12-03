@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -27,7 +27,7 @@ from service_fakes import entity_state
 from test_climate_actuator import ENTS, OWNER, ROOMS, FakeHA, ctx, make_plan
 from test_climate_actuator import world as actuator_world
 
-from battery_optimizer.climate import plan_export, shadow, vacation
+from battery_optimizer.climate import plan_export, shadow, shadow_gates, vacation
 from battery_optimizer.climate.mpc_config import override
 from battery_optimizer.climate.vacation import VacationRead, VacationSettings, VacationWindow
 from battery_optimizer.service.climate_actuator import HEAT_OFF, HEAT_ON, ClimateActuator
@@ -443,7 +443,7 @@ def test_the_dhw_history_repeats_over_a_horizon_longer_than_a_day():
 
 
 # ---------------------------------------------------------------------------
-# The job: records, cancel, refit pause, forced re-decision
+# The job: records, cancel, refit window, forced re-decision
 # ---------------------------------------------------------------------------
 
 
@@ -493,7 +493,7 @@ def test_a_cancel_before_the_start_leaves_an_empty_window(tmp_path):
     job._track_vacation(VacationRead(None, None), T0 + timedelta(hours=1))
     start = read.window.start
     assert job.vacations[start] == start
-    assert not job._vacation_in_window(start.date() + timedelta(days=2), start + timedelta(days=2))
+    assert not shadow_gates.vacation_days(job.vacations.items(), TZ)
 
 
 def test_a_restart_inside_a_vacation_remembers_the_open_window(tmp_path):
@@ -506,20 +506,136 @@ def test_a_restart_inside_a_vacation_remembers_the_open_window(tmp_path):
     assert again._vacation_last == read.window
 
 
-def test_the_refit_pauses_while_a_vacation_is_in_its_window(tmp_path):
+def _refit_data(days: int = 34):
+    start = T0 - timedelta(days=days)
+    return shadow.build_live_data(
+        house(start, T0 + timedelta(minutes=5)),
+        start=start,
+        end=T0 + timedelta(hours=24),
+        config=CCFG,
+        site=SITE,
+    )
+
+
+def _refit_job(tmp_path, *, window_days=14, vacation_settings=None):
     job = _job(tmp_path)
     job._loaded = True
+    job.cfg = override(MPC, ("model", "reestimate", "window_days"), window_days)
+    if vacation_settings is not None:
+        job.settings = replace(job.settings, vacation=vacation_settings)
     job.model = {"valid_from": "2026-11-01", "model_hash": "old", "params": {}}
+    return job
+
+
+def _local_midnight(day):
+    return datetime.combine(day, datetime.min.time(), tzinfo=TZ)
+
+
+def test_the_refit_leaves_the_vacation_days_and_the_day_after_the_return_out(tmp_path):
+    job = _refit_job(tmp_path, vacation_settings=replace(VS, refit_min_days=5))
+    today = T0.astimezone(TZ).date()  # 2026-11-16
+    leave, ret = today - timedelta(days=9), today - timedelta(days=6)
+    job.vacations = {_local_midnight(leave): _local_midnight(ret) + timedelta(hours=22)}
+    job._maybe_refit(_refit_data(), today, T0)
+    assert job.refit_paused is None and job.model["model_hash"] != "old"
+    win = job.model["window"]
+    # 14 days before today, minus Leave..Return (4 days) and the day after the Return (1)
+    assert win["days"] == 9 and win["vacation_days_excluded"] == 5
+    assert win["first"] == (today - timedelta(days=14)).isoformat()
+    assert win["last"] == (today - timedelta(days=1)).isoformat()
+    assert [
+        r["window"]["vacation_days_excluded"] for r in _records(tmp_path, "climate_models")
+    ] == [5]
+
+
+def test_the_refit_window_skips_exactly_the_given_days():
+    d = _refit_data()
     today = T0.astimezone(TZ).date()
-    job.vacations = {T0 - timedelta(days=10): T0 - timedelta(days=3)}
-    job._maybe_refit(None, today, T0)
-    assert job.model["model_hash"] == "old" and job.refit_paused == "vacation"
-    # once the vacation has left the 28-day window the refit runs again
-    job.vacations = {T0 - timedelta(days=40): T0 - timedelta(days=33)}
-    assert not job._vacation_in_window(today, T0)
-    # an active vacation pauses it too
-    job.vacations = {T0 - timedelta(hours=1): T0 + timedelta(days=5)}
-    assert job._vacation_in_window(today, T0)
+    full, none = shadow.refit_window(
+        d, override(MPC, ("model", "reestimate", "window_days"), 14), today
+    )
+    assert none == [] and int(full.sum()) == 14
+    skip = {today - timedelta(days=3), today - timedelta(days=2), today + timedelta(days=5)}
+    cfg = override(MPC, ("model", "reestimate", "window_days"), 14)
+    win, skipped = shadow.refit_window(d, cfg, today, skip)
+    assert int(win.sum()) == 12 and skipped == sorted(skipped)
+    assert set(skipped) == {today - timedelta(days=3), today - timedelta(days=2)}
+
+
+def test_without_a_vacation_the_refit_is_the_one_it_was(tmp_path):
+    job = _refit_job(tmp_path)
+    today = T0.astimezone(TZ).date()
+    job._maybe_refit(_refit_data(), today, T0)
+    plain = shadow.refit(job.prior, _refit_data(), job.cfg, today)
+    assert job.model["params"] == plain["params"] and job.model["window"]["days"] == 14
+    assert job.model["window"]["vacation_days_excluded"] == 0
+
+
+def test_a_vacation_in_the_window_no_longer_pauses_the_refit(tmp_path):
+    job = _refit_job(tmp_path)
+    today = T0.astimezone(TZ).date()
+    # an active vacation, left yesterday: only the days before the Leave are valid
+    job.vacations = {_local_midnight(today - timedelta(days=2)): T0 + timedelta(days=5)}
+    job._maybe_refit(_refit_data(), today, T0)
+    assert job.model["model_hash"] != "old" and job.refit_paused is None
+    assert job.model["window"]["last"] == (today - timedelta(days=3)).isoformat()
+
+
+def test_too_few_days_left_keep_the_last_refit_and_say_why(tmp_path):
+    job = _refit_job(tmp_path)  # refit_min_days 10
+    today = T0.astimezone(TZ).date()
+    leave = today - timedelta(days=9)  # 14 - 9 = 5 days before it, 9 days after the Return
+    job.vacations = {_local_midnight(leave): T0 + timedelta(days=5)}
+    job._maybe_refit(_refit_data(), today, T0)
+    assert job.model["model_hash"] == "old" and job.refit_paused == "vacation_too_few_days"
+    assert _records(tmp_path, "climate_models") == []
+    assert job.snapshot()["refit_paused"] == "vacation_too_few_days"
+    # a lower minimum refits on what is left, and the status clears
+    job.settings = replace(job.settings, vacation=replace(VS, refit_min_days=5))
+    job._maybe_refit(_refit_data(), today, T0)
+    assert job.model["model_hash"] != "old" and job.refit_paused is None
+    assert job.model["window"]["days"] == 5
+
+
+def test_a_thin_window_without_a_vacation_is_not_the_guards_business(tmp_path):
+    job = _refit_job(tmp_path, window_days=14)
+    today = T0.astimezone(TZ).date()
+    job._maybe_refit(_refit_data(days=8), today, T0)  # 8 days of data, no vacation
+    assert job.refit_paused is None and job.model["model_hash"] != "old"
+
+
+def test_the_refit_waits_for_its_week(tmp_path):
+    job = _refit_job(tmp_path)
+    today = T0.astimezone(TZ).date()
+    job.model["valid_from"] = (today - timedelta(days=3)).isoformat()
+    job.refit_paused = "vacation_too_few_days"
+    job._maybe_refit(_refit_data(), today, T0)
+    assert job.model["model_hash"] == "old" and job.refit_paused is None
+
+
+def test_the_settling_days_of_the_refit_are_configured_and_checked():
+    assert VS.refit_settle_days == 1 and VS.refit_min_days == 10
+    assert _parse_vacation({}).refit_settle_days == 1
+    ok = _parse_vacation({"refit_settle_days": 0, "refit_min_days": 14})
+    assert (ok.refit_settle_days, ok.refit_min_days) == (0, 14)
+    for raw in (
+        {"refit_settle_days": 9},
+        {"refit_settle_days": -1},
+        {"refit_min_days": 0},
+        {"refit_min_days": 29},
+    ):
+        with pytest.raises(ValueError, match="vacation"):
+            _parse_vacation(raw)
+
+
+def test_settle_days_extend_a_window_past_the_return_day():
+    start, end = utc(2026, 11, 25, 8), utc(2026, 12, 2, 21)
+    gate = shadow_gates.vacation_days([(start, end)], TZ)
+    assert max(gate) == date(2026, 12, 2) and len(gate) == 8
+    refit = shadow_gates.vacation_days([(start, end)], TZ, settle_days=1)
+    assert max(refit) == date(2026, 12, 3) and len(refit) == 9
+    # a window that never began has no day, settled or not
+    assert shadow_gates.vacation_days([(start, start)], TZ, settle_days=2) == frozenset()
 
 
 def test_a_forced_run_decides_the_same_boundary_again_without_scoring_it_twice(tmp_path):

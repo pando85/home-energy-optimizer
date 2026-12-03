@@ -45,7 +45,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -113,6 +113,7 @@ __all__ = [
     "parse_dhw_plan",
     "planning_model",
     "refit",
+    "refit_window",
     "save_prior",
     "scorable",
     "score",
@@ -521,21 +522,47 @@ def model_hash(prior_id: str, params: Mapping[str, float]) -> str:
     return hashlib.sha256(_canonical(payload)).hexdigest()[:16]
 
 
+def refit_window(
+    d: ClimateData, cfg: MpcConfig, today: date, skip_days: Collection[date] = ()
+) -> tuple[np.ndarray, list[date]]:
+    """The slot-day mask of the weekly refit at *today* and the *skip_days* it dropped.
+
+    The mask holds the ``window_days`` complete, fit-month local days before *today* that are not
+    in *skip_days*; the second value lists the days of those that were valid but skipped (so the
+    caller can tell a thin window from a window thinned by the skip)."""
+    day_index = {label: j for j, (label, _l, _h) in enumerate(d.days)}
+    window = np.zeros(len(d.days), dtype=bool)
+    skipped: list[date] = []
+    skip = frozenset(skip_days)
+    for back in range(cfg.model.reestimate.window_days, 0, -1):
+        day = today - timedelta(days=back)
+        k = day_index.get(day)
+        if k is None or not (d.day_complete[k] and d.day_fit_month[k]):
+            continue
+        if day in skip:
+            skipped.append(day)
+        else:
+            window[k] = True
+    return window, skipped
+
+
 def refit(
-    sp: ShadowPrior, d: ClimateData, cfg: MpcConfig, today: date, *, w: np.ndarray | None = None
+    sp: ShadowPrior,
+    d: ClimateData,
+    cfg: MpcConfig,
+    today: date,
+    *,
+    w: np.ndarray | None = None,
+    skip_days: Collection[date] = (),
 ) -> dict[str, Any]:
     """B1's weekly step at *today*: ``model.reestimate.params`` on the ``window_days`` complete,
-    fit-month local days before *today*, the rest at the prior (the prior when no segment)."""
+    fit-month local days before *today* except *skip_days* (vacation days: no occupancy gains, a
+    plant regime of its own, ADR-0010), the rest at the prior (the prior when no segment)."""
     re_cfg = cfg.model.reestimate
     if w is None:
         hour_frac, weekend = b2d.slot_calendar(d)
         w = observer_inputs(d, b2d.diurnal_matrix(hour_frac, weekend, cfg.model.diurnal_harmonics))
-    day_index = {label: j for j, (label, _l, _h) in enumerate(d.days)}
-    window = np.zeros(len(d.days), dtype=bool)
-    for back in range(1, re_cfg.window_days + 1):
-        k = day_index.get(today - timedelta(days=back))
-        if k is not None and d.day_complete[k] and d.day_fit_month[k]:
-            window[k] = True
+    window, skipped = refit_window(d, cfg, today, skip_days)
     params, ok = b2d.reestimate(
         d, w, sp.prior.params, d.day_mask(window), tuple(re_cfg.params), sp.prior.n_diurnal
     )
@@ -550,6 +577,7 @@ def refit(
             "days": len(labels),
             "first": labels[0].isoformat() if labels else None,
             "last": labels[-1].isoformat() if labels else None,
+            "vacation_days_excluded": len(skipped),
         },
         "model_hash": model_hash(sp.prior_id, params),
     }

@@ -143,7 +143,9 @@ gauge `climate_vacation_recovery_slack_hours`); it simulates the model that plan
 Outside a window the MILP and its inputs are unchanged (tested),
 so it is no recalibration trigger. **A vacation is a plant regime of its
 own** (no occupancy gains): its decisions carry `inputs.vacation` and its scores `vacation_phase`, the weekly refit
-pauses while one is in its window, and the gate must leave those days out (a declared deviation, open). The model
+leaves those days (and the day after the Return) out of its window instead of pausing
+([ADR-0010 amendment](../adr/0010-vacation-mode.md#amendment-2026-12-03-refit-leaves-the-vacation-days-out), declared
+deviation 3 of the preregistration), and the gate leaves them out too (declared deviation 2). The model
 keeps `q0` and the diurnal gain of an occupied house in v1, so it predicts the empty house warm and the warm-up late:
 the first vacation's predicted against measured cooling and warm-up is its first test.
 

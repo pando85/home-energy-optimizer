@@ -117,6 +117,13 @@ class VacationSettings:
     #: Id of the three-node model's prior (``analysis/v1/climate-walls/priors/<id>``); site
     #: specific.  ``None``: the current model plans (recorded as ``no_walls_prior``).
     walls_prior: str | None = None
+    #: The weekly refit of ``ua``/``q0`` leaves the vacation days (Leave day to Return day
+    #: inclusive) and this many local days after the Return out of its window: the day after the
+    #: Return still carries the warm-up's heat in the slow walls (ADR-0011) and is no normal day.
+    refit_settle_days: int = 1
+    #: The refit needs this many valid days left in its window once the vacation days are out,
+    #: else the last refit stays (``/status`` ``climate_shadow.refit_paused``).
+    refit_min_days: int = 10
 
     def entities(self) -> tuple[str, ...]:
         if not self.enabled:

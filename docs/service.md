@@ -660,7 +660,11 @@ after the boundary (default 10, after the weather fetch at :05), on its own work
    [weather archive](#passive-archives) requested at or before `t0` and within
    `forecast_max_age_minutes` (so the fetch at :05 serves the next hour's decision).
 2. **Refit** (`every_days`, 7): `ua` and `q0` on the `window_days` (28) complete heating-month days
-   before today, the rest at the prior, exactly as the B1 replay; logged with its model hash.
+   before today, the rest at the prior, exactly as the B1 replay, **except the vacation days** (the local days
+   from the Leave day to the Return day of every recorded window, plus `vacation.refit_settle_days`, 1, after
+   it); logged with its model hash and the number of vacation days left out (`window.vacation_days_excluded`).
+   With fewer than `vacation.refit_min_days` (10) valid days left the last refit stays
+   (`/status` `climate_shadow.refit_paused: vacation_too_few_days`).
 3. **Decide** at `t0`: the observer state and the MPC plan over 24 h. The observer runs over two
    warm-up days and its state is recorded as the prediction origin; it reads `t_out_model`, the same
    outdoor series as the prior fit and the gate, with the last valid reading held where it is unknown.
@@ -820,7 +824,7 @@ themselves: the outdoor source or the heat measurement, the comfort rooms or the
 the schedule, the water curve or the machine limits is an edit of the MPC config (a new config hash in every
 decision), not a refit; both start a new lineage, which the gates evaluate apart. A new MPC config lineage
 resumes the same prior's last weekly refit (the refit does not depend on the MPC config), so the change does not
-force a refit on a window the vacation pause covers. Changing the room set,
+force a refit off the weekly schedule. Changing the room set,
 a threshold or a window is a preregistration amendment, allowed only before go-live.
 
 ### Climate plan export
@@ -1710,8 +1714,9 @@ The owner sets **Leave** and **Return** (`climate_shadow.vacation`, two `input_d
   unchanged. `/status` `climate_shadow.walls` shows the prior, the observer's time and age and the last error.
   Rollback: `vacation.model: air_slab`.
 - **Model hygiene.** Every window is recorded under `climate_vacations/` (and closed at a cancel or a change),
-  so a restart remembers it; the weekly refit of `ua`/`q0` pauses while a vacation overlaps its 28-day window
-  (`/status` `climate_shadow.refit_paused: vacation`). Score records carry `vacation_phase`.
+  so a restart remembers it; the weekly refit of `ua`/`q0` leaves the vacation days (and the day after the Return) out of its
+  28-day window instead of pausing (`/status` `climate_shadow.refit_window`; `refit_paused:
+  vacation_too_few_days` when fewer than 10 valid days remain and the last refit stays). Score records carry `vacation_phase`.
 
 ## Safety
 

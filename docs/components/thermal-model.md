@@ -32,7 +32,8 @@ learning for optimum start.
 - Return water as a slab proxy: **refuted by B0.** Its flow-dependent offset pulled B's slab to the bound;
   on room air only, the slab is identified at about 10.6 to 12.5 kWh/K in both seasons.
 - C2 miss, root causes: no weekday/weekend daily gain (6 to 12 h), season shift (24 h, energy), extra starts (COP).
-- Candidate (exploratory): 2-state, room air only, weekday/weekend daily gain, weekly re-estimation. Room-mean
+- Candidate (exploratory): 2-state, room air only, weekday/weekend daily gain, weekly re-estimation (live: the
+  refit window leaves the vacation days and the day after the Return out, ADR-0010 amendment 2026-12-03). Room-mean
   RMSE 0.249 K at 6 h and 0.325 K at 12 h (S2 to S3) against 0.334 and 0.426 for model A and 0.447 and 0.536
   for persistence; the reverse fold improves too. **Useful horizon 6 to 12 h** (1 h ties persistence).
 - Evidence: [C2 outcome](../planning/climate-optimizer-implementation.md#c2-model-iteration-the-one-predeclared-iteration-config-version-2)
@@ -69,7 +70,7 @@ the model and not the weather forecast. Metrics are prefixed `battery_optimizer_
 | Bias per lead, K (6 h at most 0.15) | `abs_bias_kelvin{window,horizon}` (absolute mean error) |
 | Daily heat-delivery error (median APE at most 15%) | `daily_heat_mdape_ratio{window}` |
 | Data behind the verdict | `origins{window,horizon}`, `valid_weeks{window}` (6 needed, else UNDETERMINED), `gate{window,criterion,status}` for the six criteria and the verdict |
-| Refit freshness | `last_refit_timestamp_seconds`, `sum by (result) (increase(refits_total[7d]))` (`refitted`, `prior_kept`) |
+| Refit freshness | `last_refit_timestamp_seconds`, `sum by (result) (increase(refits_total[7d]))` (`refitted`, `prior_kept`); `/status` `climate_shadow.refit_paused` (`vacation_too_few_days`: fewer than 10 valid days after the vacation exclusion, the last refit stays) |
 | The quantity predicted | room means of `hass_climate_current_temperature_celsius{entity=~"climate.thermostat_(bedroom\|hall_kitchen\|office_t)"}` |
 
 Not yet measured: the error per room (only the room mean is scored; the four thermostat rooms are a private
