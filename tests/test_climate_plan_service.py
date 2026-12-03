@@ -270,9 +270,9 @@ def test_a_failed_export_becomes_an_error_plan_and_never_stops_the_shadow(tmp_pa
 
 def test_a_skipped_decision_is_served_without_slots(tmp_path):
     service = make_service(tmp_path, FakeHAServer(states("shadow")))
-    # a house observed for a few hours only: the observer cannot warm up, the run is no_state
+    # a house observed for an hour only: shorter than the live warm-up (8 slots): no_state
     job = service._climate_factory()
-    job._samples = FakeSamples(RUN_AT - timedelta(hours=3), RUN_AT)
+    job._samples = FakeSamples(RUN_AT - timedelta(hours=1), RUN_AT)
     service._climate_factory = lambda: job
     try:
         (summary,) = asyncio.run(run_synced(service, service.run_climate_shadow))

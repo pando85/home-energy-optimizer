@@ -156,9 +156,19 @@ ops: [shadow service](service.md#climate-shadow-track-b2).
 | `start_entity`, `end_entity` | `input_datetime.climate_vacation_start`, `input_datetime.climate_vacation_end` | Leave and Return, date and time in the service's local time zone |
 | `guard_c` | `12.0` (5 to 18) | The only comfort minimum while the house is empty, also the actuator's floor then: building protection, not comfort |
 | `ready_margin_minutes` | `120` (0 to 720) | The return comfort applies from `end` minus this (`ready_at`) |
-| `lookahead_hours` | `48` (24 to 66) | A decision plans to `end + 6 h` (at most 72 h) once `ready_at` is this close; before it, no usable plan is a vacation hold (heating off), not the safe state |
+| `lookahead_hours` | `48` (24 to 66) | A decision plans to `end + 6 h` (at most 72 h) once `ready_at` is this close; before it, no usable plan or no heat-pump telemetry (mode sensor unavailable, telemetry stale) is a vacation hold (heating off), not the safe state |
 | `max_days` | `60` (at most 366) | A longer window is rejected (`too_long`) |
 | `return_penalty_factor` | `10` (1 to 1000) | The comfort penalty of the slots from `ready_at` to Return (the return comfort) is this many times the normal one. Soft, so never infeasible; 1 is the plain penalty ([ADR-0010 amendment 2026-12-03](adr/0010-vacation-mode.md#amendment-2026-12-03-return-target)) |
+
+Two more keys of `climate_shadow` (live decision only; [ADR-0010 amendment 2026-12-03](adr/0010-vacation-mode.md#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss),
+[shadow service](service.md#climate-shadow-track-b2)):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `live_min_observer_slots` | `8` (1 to 96) | After a data gap restarts the observer, the decision plans again once it is this many 15-minute slots old (a warm start, recorded as `origin.warm_start` and never scored); the replay, the gates and the scoring keep 96 |
+| `heat_pump_telemetry.enabled` | `true` | `false`: the heat-pump inputs are used however old they are |
+| `heat_pump_telemetry.max_age_minutes` | `30` (15 to 360) | A slot whose newest `last_updated` among `entities` is older than this at its end has every heat-pump input of the decision unknown |
+| `heat_pump_telemetry.entities` | the water circuit (`sensor.aquarea_outlet_temperature`, `_inlet_temperature`, `_pump_flow`, `_outside_ambient_temperature`) and the bridge's power topics (`sensor.aquarea_heat_power_consumed`, `_heat_power_produced`, `_dhw_power_consumed`) | Read from Prometheus `hass_last_updated_time_seconds`; keep sensors that are re-stamped while the bridge runs even when the unit idles (the water circuit alone goes up to 2.4 h without an update) |
 
 ### Live climate control (`climate_actuation`)
 

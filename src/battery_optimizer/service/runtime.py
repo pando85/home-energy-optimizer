@@ -2788,6 +2788,7 @@ class ShadowService:
             plan=job.plan if job is not None else None,
             plan_own=job.plan_own if job is not None else False,
             plan_status=job.plan_status if job is not None else None,
+            heat_pump_stale=job.heat_pump_stale if job is not None else False,
         )
 
     async def _record_climate_actuation(self, at: datetime, record: dict[str, Any]) -> None:

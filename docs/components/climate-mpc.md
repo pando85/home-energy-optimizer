@@ -92,7 +92,15 @@ switches it live). Owner: this repository (`climate/mpc*.py`, `b2d.py`,
   the cost of high water (13 to 22% of planned slots at +6 K).
 - The live observer (B2) holds the last heat reading over up to 4 consecutive slots without one (a scrape or
   Home Assistant outage; `shadow.MAX_BRIDGE_SLOTS`), so a short outage no longer restarts it; a longer one
-  does, and plans wait for 96 unbroken slots (24 h). Live path only: the calibration and the offline replay are unchanged.
+  does, and since 2026-12-03 the live decision plans again once the observer is `live_min_observer_slots` (8, 2 h)
+  old instead of 96 (24 h): a **warm start**, `origin.warm_start`, never scored. The observer error decays by about
+  0.8 per slot; on 722 replayed restarts the 8-slot state's 24 h prediction was within 0.1 K of the long-running
+  one ([ADR-0010 amendment](../adr/0010-vacation-mode.md#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss)).
+  Live path only: the calibration, the offline replay, the scoring and the gates keep 96 slots.
+- The live decision treats the heat pump's inputs as **unknown where its telemetry is stale**
+  (`climate/hp_telemetry.py`): the newest HA `last_updated` of the water-circuit sensors and the bridge's power
+  topics older than 30 min at a slot's end (the bridge froze for about 68 h from 2026-11-26 while HA kept the last
+  values). Healthy, that age never exceeded 12.2 min from 2026-09-15 to 2026-12-03. Decision inputs only.
 - The live observer and plan read the room temperatures through the **spike guard** (`climate/room_guard.py`,
   [service](../service.md#climate-shadow-track-b2)): a rise of more than 2 K in 30 minutes above the room's own lowest
   reading (the hall-kitchen thermostat beside the cooker; none of the other rooms in four weeks) is replaced by the
@@ -110,6 +118,8 @@ switches it live). Owner: this repository (`climate/mpc*.py`, `b2d.py`,
 
 The spike guard and the regime tag are changes of the live inputs and of the record's label, not of the plant or of the
 model: no recalibration trigger and no component goes `stale` for them (they are in the [regime log](regime-log.md)).
+The same holds for the observer fast restart and the telemetry freshness check of 2026-12-03: they change when the live
+decision plans and which live inputs it believes, not the model, the MILP or the scoring (a warm start is never scored).
 
 **Vacation mode** ([ADR-0010](../adr/0010-vacation-mode.md), v1) changes the live schedule only inside an owner-set
 window: no comfort minimum while the house is empty (the 12 degC guard), the return comfort from Return minus 2 h, a
@@ -140,7 +150,7 @@ Dashboard: `Climate: comfort MPC` (uid `climate-mpc`).
 
 | KPI | Where |
 |---|---|
-| Plan production | `sum(increase(runs_total{result="planned"}[1d])) / sum(increase(runs_total[1d]))`; `no_state` while space heating is off is expected, `no_inputs`, `plan_failed` and `error` are not; `last_run_timestamp_seconds` (hourly) |
+| Plan production | `sum(increase(runs_total{result="planned"}[1d])) / sum(increase(runs_total[1d]))`; `no_state` for the first `live_min_observer_slots` (2 h) after an observer restart, or while the heat-pump telemetry is stale, is expected, `no_inputs`, `plan_failed` and `error` are not; telemetry age `battery_optimizer_climate_heat_pump_telemetry_age_seconds` (above 1800: the heat-pump inputs are unknown); `last_run_timestamp_seconds` (hourly) |
 | Solver health | non-optimal share `sum(increase(solves_total{status!="optimal"}[1d])) / sum(increase(solves_total[1d]))` (`infeasible` and `error` should be 0); duration `histogram_quantile(0.95, sum by (le) (rate(solve_duration_seconds_bucket[6h])))` against the 20 s limit |
 | Plan shape: share of heating slots at the top water offset | `last_plan_top_offset_share_ratio`, per window `top_offset_share_ratio{window}`; offline `top_offset_share` of `battery-optimizer climate-shadow-report` (a high share leans on lifts the [COP table](cop-model.md) extrapolates) |
 | Planned against rule electricity (descriptive, grants nothing) | offline only: the plan-over-rule ratio of `battery-optimizer climate-shadow-report`; offline replay `uv run python hack/climate_mpc_replay.py` |

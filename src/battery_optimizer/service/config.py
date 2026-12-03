@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 import yaml
 
 from battery_optimizer._env import get_env
+from battery_optimizer.climate.hp_telemetry import TelemetryRule
 from battery_optimizer.climate.room_guard import SpikeRule
 from battery_optimizer.climate.vacation import VacationSettings
 
@@ -369,6 +370,12 @@ class ClimateShadowSettings:
     room_spike_guard: SpikeRule = field(default_factory=SpikeRule)
     #: Vacation mode (ADR-0010): the owner's Leave/Return helpers, read only; on by default.
     vacation: VacationSettings = field(default_factory=VacationSettings)
+    #: The live decision plans once the observer is this many slots old after a restart (a warm
+    #: start, never scored); the replay, the gates and the scoring keep the full 96-slot warm-up.
+    live_min_observer_slots: int = 8
+    #: Heat-pump inputs are unknown in the decision where the unit's telemetry is stale
+    #: (``climate/hp_telemetry.py``); on by default.
+    heat_pump_telemetry: TelemetryRule = field(default_factory=TelemetryRule)
 
     def entities(self) -> tuple[str, ...]:
         return tuple(
@@ -1184,7 +1191,10 @@ _CLIMATE_SHADOW_KEYS = (
     "plan_ttl_minutes",
     "room_spike_guard",
     "vacation",
+    "live_min_observer_slots",
+    "heat_pump_telemetry",
 )
+_TELEMETRY_KEYS = ("enabled", "max_age_minutes", "entities")
 _VACATION_KEYS = (
     "enabled",
     "start_entity",
@@ -1226,6 +1236,28 @@ def _parse_spike_guard(raw: Mapping[str, Any]) -> SpikeRule:
     if rule.max_hold_minutes < rule.window_minutes:
         raise ValueError(f"service config: {name}.max_hold_minutes must be at least window_minutes")
     return rule
+
+
+def _parse_telemetry(raw: Mapping[str, Any]) -> TelemetryRule:
+    """``climate_shadow.heat_pump_telemetry``: the freshness check of the unit's telemetry."""
+    name = "climate_shadow.heat_pump_telemetry"
+    _keys(raw, name, _TELEMETRY_KEYS)
+    d = TelemetryRule()
+    max_age = _int(raw.get("max_age_minutes", d.max_age_minutes), f"{name}.max_age_minutes")
+    if not 15 <= max_age <= 360:
+        raise ValueError(f"service config: {name}.max_age_minutes must be in 15 to 360")
+    entities = raw.get("entities", list(d.entities))
+    if (
+        not isinstance(entities, list)
+        or not entities
+        or not all(isinstance(e, str) and _ENTITY_ID.match(e) for e in entities)
+    ):
+        raise ValueError(f"service config: {name}.entities must be a non-empty list of entity IDs")
+    return TelemetryRule(
+        enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
+        max_age_minutes=max_age,
+        entities=tuple(dict.fromkeys(entities)),
+    )
 
 
 def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
@@ -1333,6 +1365,14 @@ def _parse_climate_shadow(raw: Mapping[str, Any]) -> ClimateShadowSettings:
     )
     if ttl > 360:
         raise ValueError(f"service config: {name}.plan_ttl_minutes must be at most 360")
+    min_slots = _int(
+        raw.get("live_min_observer_slots", defaults.live_min_observer_slots),
+        f"{name}.live_min_observer_slots",
+    )
+    if min_slots > 96:
+        raise ValueError(
+            f"service config: {name}.live_min_observer_slots must be in 1 to 96 (the full warm-up)"
+        )
     return ClimateShadowSettings(
         enabled=enabled,
         climate_config=paths["climate_config"],
@@ -1352,6 +1392,8 @@ def _parse_climate_shadow(raw: Mapping[str, Any]) -> ClimateShadowSettings:
         plan_ttl_minutes=ttl,
         room_spike_guard=_parse_spike_guard(_section(raw, "room_spike_guard")),
         vacation=_parse_vacation(_section(raw, "vacation")),
+        live_min_observer_slots=min_slots,
+        heat_pump_telemetry=_parse_telemetry(_section(raw, "heat_pump_telemetry")),
     )
 
 

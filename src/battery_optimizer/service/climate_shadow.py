@@ -5,7 +5,9 @@ Read-only, like the rest of the service.  Every ``replan_every_minutes`` of
 
 1. refreshes an in-memory cache of raw Prometheus samples (incremental after the first fetch;
    the trailing ``model.reestimate.window_days + 2`` days) and builds the climate signals cut at
-   the decision ``t0`` (:func:`battery_optimizer.climate.shadow.build_live_data`);
+   the decision ``t0`` (:func:`battery_optimizer.climate.shadow.build_live_data`); the decision's
+   copy has the heat-pump signals unknown where the unit's telemetry was stale
+   (:mod:`battery_optimizer.climate.hp_telemetry`);
 2. re-estimates ``ua``/``q0`` when the weekly refit is due (``climate_models``);
 3. decides at ``t0``: observer state, horizon inputs and the MPC plan (``climate_decisions``);
 4. scores every queued origin whose horizon lies in a completed local day (``climate_scores``)
@@ -42,13 +44,20 @@ import httpx
 import numpy as np
 
 from battery_optimizer import extract_prom
-from battery_optimizer.climate import plan_export, room_guard, shadow, shadow_gates, vacation
+from battery_optimizer.climate import (
+    hp_telemetry,
+    plan_export,
+    room_guard,
+    shadow,
+    shadow_gates,
+    vacation,
+)
 from battery_optimizer.climate.config import ClimateConfig, load_climate_config
 from battery_optimizer.climate.data import SITE_FILE, Site, load_site
 from battery_optimizer.climate.mpc import PlanSettings
 from battery_optimizer.climate.mpc_config import MpcConfig, load_mpc_config
 from battery_optimizer.climate.mpc_replay import check_configs
-from battery_optimizer.features import RawSeries, merge_samples
+from battery_optimizer.features import RawSeries, merge_samples, slot_edges_us
 
 from .config import ClimateShadowSettings, ServiceConfig
 from .history import fetch_points
@@ -236,6 +245,9 @@ class ClimateShadowJob:
         self.refit_paused: str | None = None
         #: The earliest warm-up start that has begun, per window (sticky, for the phase).
         self._recovery: dict[tuple[str, str], datetime] = {}
+        #: The heat-pump telemetry at the last decision (:func:`.hp_telemetry.summary`), ``None``
+        #: when the check is off or no decision has read it yet.
+        self.heat_pump_telemetry: dict[str, Any] | None = None
         self._loaded = False
 
     # ------------------------------------------------------------------ schedule
@@ -291,7 +303,7 @@ class ClimateShadowJob:
                 newest = rec
             self.decided.add(rec["t0"])
             self.day_regimes.setdefault(rec["local_day"], set()).add(rec.get("regime") or "")
-            if "origin" in rec and rec["t0"] not in scored and self._own(rec):
+            if shadow.scorable(rec) and rec["t0"] not in scored and self._own(rec):
                 self.queue[rec["t0"]] = rec
         if newest is not None:  # a restart inside a plan's validity keeps serving it
             self._publish(newest, own=False)
@@ -379,15 +391,22 @@ class ClimateShadowJob:
             self._maybe_refit(d, today, now, inputs.vacation)
             assert self.model is not None
             d_in = d  # the decision's inputs; scoring, refit and day records read the raw ``d``
+            source, stale = series, None
             rule = self.settings.room_spike_guard
             if rule.enabled:
                 guarded, flags = room_guard.guard_series(series, shadow.ROOM_SOURCES, rule)
                 audit = room_guard.audit(series, shadow.ROOM_SOURCES, rule, guarded, flags, t0)
                 inputs = replace(inputs, room_guard=audit)
                 if any(f.any() for f in flags.values()):
-                    d_in = shadow.build_live_data(
-                        guarded, start=start, end=end, config=self.ccfg, site=self.site
-                    )
+                    source = guarded
+            tele = self.settings.heat_pump_telemetry
+            if tele.enabled:
+                stale, view = self._telemetry(series, start, end, t0)
+                inputs = replace(inputs, heat_pump_telemetry=view)
+            if source is not series or stale is not None:
+                d_in = shadow.build_live_data(
+                    source, start=start, end=end, config=self.ccfg, site=self.site, stale=stale
+                )
             rec = shadow.decide(
                 self.prior,
                 self.model,
@@ -398,6 +417,7 @@ class ClimateShadowJob:
                 settings=self._plan_settings,
                 comfort=shadow.comfort_helper_levels(series, t0),
                 vacation_settings=self.settings.vacation,
+                min_observer_slots=self.settings.live_min_observer_slots,
             )
         except Exception as exc:  # noqa: BLE001 - recorded, counted, retried next hour
             log.exception("climate shadow decision at %s failed", key)
@@ -421,7 +441,7 @@ class ClimateShadowJob:
         self._publish(rec, own=True)
         self.decided.add(key)
         self.day_regimes.setdefault(rec["local_day"], set()).add(rec.get("regime") or "")
-        if "origin" in rec and not redecision:
+        if shadow.scorable(rec) and not redecision:  # a warm start is never scored
             self.queue[key] = rec
         self._count_decision(rec)
         summary.update(status=rec["status"], regime=rec.get("regime"))
@@ -443,6 +463,30 @@ class ClimateShadowJob:
             "at": now,
         }
         return summary
+
+    def _telemetry(
+        self, series: Mapping[str, RawSeries], start: datetime, end: datetime, t0: datetime
+    ) -> tuple[np.ndarray | None, dict[str, Any]]:
+        """``(stale slots before t0 or None, the record's view)`` of the heat-pump telemetry; the
+        view is also kept for ``/metrics`` and the actuator."""
+        tele = self.settings.heat_pump_telemetry
+        age = hp_telemetry.slot_age_s(series, tele, slot_edges_us(start, end))
+        i0 = int((t0 - start) // timedelta(minutes=15))
+        flags = hp_telemetry.stale(age, tele)
+        flags[i0:] = False  # the horizon has no measurement to mask
+        view = hp_telemetry.summary(age, i0, tele, 2 * shadow.WARMUP_SLOTS)
+        if view["stale"] and not (self.heat_pump_telemetry or {}).get("stale"):
+            log.warning(
+                "climate shadow: heat-pump telemetry stale (age %s s): its inputs are unknown",
+                view["age_s"],
+            )
+        self.heat_pump_telemetry = view
+        return (flags if flags.any() else None), view
+
+    @property
+    def heat_pump_stale(self) -> bool:
+        """The heat-pump telemetry was stale at the last decision (``False`` when unknown)."""
+        return bool((self.heat_pump_telemetry or {}).get("stale"))
 
     # ------------------------------------------------------------------ vacation (ADR-0010)
 
@@ -628,6 +672,7 @@ class ClimateShadowJob:
             "last_run_at": at,
             "last_refit_at": self.refit_at,
             "refit_paused": self.refit_paused,
+            "heat_pump_telemetry_age_s": (self.heat_pump_telemetry or {}).get("age_s"),
             "last": last,
             "queue": len(self.queue),
             "report": self.report,
@@ -684,7 +729,7 @@ def build_job(
         samples = PrometheusClimateSamples(
             base_url=config.prometheus.url,
             timeout_s=config.prometheus.timeout_s,
-            sources=shadow.live_sources(config.entities.get("price")),
+            sources=shadow.live_sources(config.entities.get("price"), s.heat_pump_telemetry),
             window=timedelta(days=int(cfg.model.reestimate.window_days) + 2),
         )
     return ClimateShadowJob(

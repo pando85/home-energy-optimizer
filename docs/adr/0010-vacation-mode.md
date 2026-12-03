@@ -1,8 +1,10 @@
 # ADR-0010: Vacation mode: the optimizer plans the absence and the return
 
 - **Status:** **Accepted 2026-11-23 for v1** (owner). v1 is built (this ADR's [Decision](#decision-v1)); the items
-  under [After the first vacation](#after-the-first-vacation) are agreed directions, not built. Nothing here
-  changes the write allowlist of [ADR-0009](0009-live-climate-control.md).
+  under [After the first vacation](#after-the-first-vacation) are agreed directions, not built, except the observer
+  fast restart, built by the [amendment of 2026-12-03](#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss)
+  together with a telemetry freshness check and the hold on telemetry loss. Nothing here changes the write
+  allowlist of [ADR-0009](0009-live-climate-control.md).
 - **Date:** 2026-11-23
 - **Decision owners:** Homelab maintainers (the owner took the decisions below on 2026-11-23)
 - **Extends:** [ADR-0009](0009-live-climate-control.md) (live climate control: the optimizer writes space heating)
@@ -104,6 +106,9 @@ override. A window that starts inside the horizon is the mirror of optimum start
   is counted in `climate_actuator_vacation_fallbacks_total`, never in `climate_actuator_fallbacks_total`.
 - A missing room reading or mode sensor keeps the normal fallback (the guard cannot be proven), and so does any
   fallback from `ready_at - lookahead_hours` on: with the return near, the worst case is extra kWh again.
+  **Amended 2026-12-03:** inside the hold window a missing mode sensor (or stale telemetry) is a hold too, see
+  [below](#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss); a
+  missing room reading still keeps the normal fallback.
 - Everything else of ADR-0009 is unchanged: machine limits, restart grace, legacy toggle, the owner's select.
 
 ### 5. Model and measurement hygiene
@@ -200,8 +205,9 @@ Agreed directions, not built:
 - **Recovery check:** at every decision during the absence, simulate the fastest warm-up from the current state
   and extend the horizon (or start now) when it would not fit before `ready_at`; the look-ahead alone covers a
   one-week trip in late autumn.
-- **Observer fast restart:** after hours with heating off the slab sits near the air temperature, so the observer
-  can start from the measured rooms instead of waiting 24 h.
+- **Observer fast restart** (built, [amendment 2026-12-03](#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss)):
+  after hours with heating off the slab sits near the air temperature, so the observer can start from the measured
+  rooms instead of waiting 24 h.
 - **Empty-house model:** the past absences show the error is structural, not an occupancy gain (section above). Try a
   third, slow envelope state (or a neighbour boundary) and a heat cap calibrated on the measured warm-ups,
   validated on held-out absences including this trip; correct it online from the first hours of each absence.
@@ -227,6 +233,74 @@ Agreed directions, not built:
 - **A permanently longer horizon** (48 to 72 h for every decision): covers the return without special cases, but
   plans further than the model is accurate (beyond about 12 h predictions are weak) every hour, for a feature used a
   few weeks a year.
+
+## Amendment 2026-12-03: observer fast restart, telemetry freshness and the hold on telemetry loss
+
+Owner decision 2026-12-03, after the first vacation (the window is in the
+[regime log](../components/regime-log.md)). The heat-pump bridge (GoHeishaMon on the unit's CZ-TAW1B module) is being
+fixed and is expected to stay up, so the handling below is deliberately simple. Nothing changes the allowlist, the
+preregistered scoring, the gates or the refit.
+
+### What happened
+
+| UTC | Event | Consequence |
+|---|---|---|
+| 11-26 ~08:30 | The bridge stopped publishing (its last changing value, the discharge temperature, at 08:21; its power topics at about 08:29; the outdoor sensor had last changed at 07:55); Home Assistant kept every `sensor.aquarea_*` at its last value | For about 68 h the decisions planned on frozen inputs (outdoor 5 degC, heat 0); only availability was checked |
+| 11-29 04:09 | A Home Assistant restart turned the frozen sensors `unknown` | The observer went `no_state`; the mode sensor was unavailable, which ADR-0010 v1 excluded from the hold: the normal fallback tried the safe state every tick, **1223 failed writes** (readback timeout), none landed |
+| 12-01 07:39 | Module reboot, telemetry back | The first confirmed write was the safe state (`ready_at - 48 h` had passed, by design); the observer needed 96 unbroken slots, so **24.5 h of safe state** before the first plan (12-02 08:10) |
+
+### 1. Observer fast restart (live decision only)
+
+- New key `climate_shadow.live_min_observer_slots` (8, 1 to 96): the live decision plans once the observer is that
+  many slots old after a restart, instead of `WARMUP_SLOTS` (96). The replay, the scoring, the gates and the refit
+  keep 96 (the preregistration is frozen).
+- **Evidence.** The observer's error dynamics `(I - L H) A` of the live prior have eigenvalues 0.33 and 0.81 per
+  slot: an initial slab error shrinks to 20% in 8 slots and to 8% in 12. Replaying 722 restarts (every 1.5 h on
+  2026-10-10 to 2026-12-03 live history, the outage excluded) and comparing with the long-running observer: 8 slots
+  after a restart the slab differed by 0.033 K (median) and 0.078 K (95th percentile), and the 24 h open-loop
+  prediction from that state by at most 0.096 K (0.065 K at the 95th percentile), against a 24 h prediction error
+  of about 0.31 K RMSE; at 4 slots the largest difference was 0.23 K, at 12 slots 0.04 K. The long-running
+  slab-minus-air ranged from -0.3 to +0.9 K.
+- **Slab at restart:** the air temperature (the live prior's slab offset is 0), kept. Initialising it at the
+  steady state of the recent heat (`air + Q/k`, Q averaged over the last 2 or 6 h) was no better after heating off
+  and worse after heating on (95th percentile slab error 0.14 against 0.09 K at 8 slots): the heat is pulsed and the
+  slab is not in steady state. After a long heating-off period, the case of a vacation, the slab is at the air.
+- **Record.** `origin` gains `warm_start` (`true` below 96 slots) next to `age_slots`. A warm start is planned on but
+  never queued for scoring (`shadow.scorable`). `no_state` now means an observer younger than
+  `live_min_observer_slots` (or none).
+
+### 2. Heat-pump telemetry freshness
+
+- New block `climate_shadow.heat_pump_telemetry` (`enabled` true, `max_age_minutes` 30, `entities`); code
+  `climate/hp_telemetry.py`. The age at a slot's end is the end minus the newest Home Assistant `last_updated`
+  among the entities (Prometheus `hass_last_updated_time_seconds`, fetched with the other live series). Above the
+  limit every heat-pump signal of the **decision** is unknown in that slot (scoring, the refit and the day records
+  read the data as measured, like the room spike guard). The observer bridges an hour and restarts after a longer
+  freeze, so a frozen bridge gives `no_state` instead of a plan on stale values.
+- **The entity set is not the homelab alert's.** HA stamps `last_updated` only when a value changes: the four
+  water-circuit sensors of the alert (outlet, inlet, flow, outdoor) were all older than 30 min in 281 runs between
+  2026-09-15 and the outage while the bridge was healthy (the unit idle; up to 2.4 h, 99th percentile 58 min). The
+  bridge's power topics (`sensor.aquarea_heat_power_consumed`, `_heat_power_produced`, `_dhw_power_consumed`) are
+  re-stamped about every 5 min even at 0 W. With them added, the freshest age over 2026-09-15 to 2026-12-03 (one-minute
+  steps, 106 000 healthy samples) never exceeded 12.2 min (99.9th percentile 5.4 min) and exceeded 30 min only in
+  the outage, from 2026-11-26 09:00 UTC (the bridge's last publication about 08:29; the four water-circuit sensors
+  alone would have crossed at 08:25, but also hundreds of times before). The homelab alert
+  `BatteryOptimizerHeatPumpTelemetryStale` should take the same set (homelab change, open).
+- An HA restart re-stamps every entity: it can hide staleness for `max_age_minutes`, never create it (11-29 04:09
+  to 04:40). No sample at all (a Prometheus gap) is an unknown age, never stale.
+- The decision records `inputs.heat_pump_telemetry` (`age_s` at `t0`, `max_age_s`, `stale`, `stale_slots` of the
+  last 48 h); the gauge `battery_optimizer_climate_heat_pump_telemetry_age_seconds` is the age at the last decision.
+
+### 3. Vacation hold on heat-pump telemetry loss
+
+- Inside the hold window `[start, ready_at - lookahead_hours)`, when a room can be read, a missing mode sensor
+  (`mode_sensor_unavailable`) is a vacation hold like a plan fallback, not the safe state. While the mode sensor is
+  unavailable or the last decision found the telemetry stale (item 2) the hold **writes nothing** but the heartbeat:
+  a write could not be read back, and a frozen mode sensor would turn every failed `DHW` write into a safe-state
+  attempt. The guard override still applies: a room below the guard forces `Heat+DHW` and is written.
+- No usable room reading keeps the normal fallback (the guard cannot be proven). Outside the hold window nothing
+  changes (an unavailable mode sensor gets the restart grace, then the safe state).
+- `climate_actuator_vacation_fallbacks_total{reason="mode_sensor_unavailable"}` counts the new entries.
 
 ## Amendment 2026-12-03 (return target)
 

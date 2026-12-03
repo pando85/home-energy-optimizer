@@ -405,6 +405,7 @@ ID, price, timestamp or household reading is a label.
 | `climate_shadow_last_run_timestamp_seconds`, `climate_shadow_last_refit_timestamp_seconds` | gauge | — |
 | `climate_shadow_regime` | gauge 0/1 (the regime at the last run) | `regime` (`legacy`, `comfort`, `comfort_off`, `unknown`) |
 | `climate_shadow_last_plan_top_offset_share_ratio` | gauge | — |
+| `climate_heat_pump_telemetry_age_seconds` | gauge: age of the newest heat-pump telemetry update at the last decision's `t0` (`climate_shadow.heat_pump_telemetry`; above `max_age_minutes` the decision's heat-pump inputs are unknown); absent while unknown or the check is off | — |
 | `climate_plan_state` | gauge 0/1 (state set; what `/climate/plan` serves) | `state` (`planned`, `skipped`, `error`, `mode_off`, `no_plan`, `expired`) |
 | `climate_plan_mode_requested`, `climate_plan_mode_effective` | gauge 0/1 (state set; effective is `live` only with `climate_actuation.mode: live`) | `mode` (`off`, `shadow`, `live`) |
 | `climate_plan_live_locked` | gauge 0/1: live requested and refused (`climate_actuation.mode` is not `live`) | — |
@@ -645,7 +646,8 @@ after the boundary (default 10, after the weather fetch at :05), on its own work
    memory and fetched incrementally after the first run. They go through the feature builder's own slot
    rules and the climate loader, cut at the decision `t0`, so a live slot is computed like an offline
    feature-set slot (debiased outdoor sensor, DHW and cooling masks, comfort-room mean, replayed legacy
-   permission). The decision's room readings first pass the **spike guard** (below); scoring, the refit and
+   permission). The decision's room readings first pass the **spike guard** (below), and its heat-pump signals
+   are unknown where the unit's telemetry was stale (**telemetry freshness**, below); scoring, the refit and
    the day records read the raw readings. From Home Assistant, through the entity store only:
    `entities.regime`, `entities.mode` (the owner's select), `entities.dhw_plan` and `entities.away`, each
    optional, and the legacy toggle `climate_actuation.entities.legacy_enable`. The forecast is the newest record of the
@@ -656,6 +658,9 @@ after the boundary (default 10, after the weather fetch at :05), on its own work
 3. **Decide** at `t0`: the observer state and the MPC plan over 24 h. The observer runs over two
    warm-up days and its state is recorded as the prediction origin; it reads `t_out_model`, the same
    outdoor series as the prior fit and the gate, with the last valid reading held where it is unknown.
+   After a data gap restarts it, the decision plans again once it is `live_min_observer_slots` (8, 2 h) old:
+   a **warm start** (`origin.warm_start: true`), planned on and never scored (**observer fast restart**,
+   below); younger, the decision is `no_state`.
    Horizon inputs:
    - the forecast outdoor temperature, else the last reading held;
    - DHW for today's slots from the comfort controller's plan (see the
@@ -693,7 +698,7 @@ readiness or the battery planner.
 
 | Kind | One row per | Content |
 |---|---|---|
-| `climate_decisions` | run | `t0`, local day and hour, `midnight`, `regime` and the raw helper state, `prior_id`, `model_hash` and parameters, MPC config hash; `inputs` (weather source, forecast time and its offset from the last reading, horizon outdoor temperature, DHW source and slots, away, run in progress, setpoints per room and slot); `origin` (`x0`, observer age); `plan` (status, every solve's status, time and gap, re-linearisation iterates, per slot on/off, water offset and target, open valve share, predicted room temperatures and electricity, the comfort deficit); `status` (`planned`, `plan_failed`, `no_state`, `no_inputs`, `error`) |
+| `climate_decisions` | run | `t0`, local day and hour, `midnight`, `regime` and the raw helper state, `prior_id`, `model_hash` and parameters, MPC config hash; `inputs` (weather source, forecast time and its offset from the last reading, horizon outdoor temperature, DHW source and slots, away, run in progress, setpoints per room and slot, `heat_pump_telemetry`: `age_s` at `t0`, `max_age_s`, `stale`, `stale_slots` of the last 48 h); `origin` (`x0`, observer age `age_slots`, `warm_start`); `plan` (status, every solve's status, time and gap, re-linearisation iterates, per slot on/off, water offset and target, open valve share, predicted room temperatures and electricity, the comfort deficit); `status` (`planned`, `plan_failed`, `no_state`, `no_inputs`, `error`) |
 | `climate_scores` | scored origin | `room_mean` per horizon (the gate): `heat`, `heat_plan_weather`, `persistence` errors in K of the comfort-room mean `t_air`; `design_rooms` (diagnostic: the four thermostat rooms with their prior-season offsets); `accuracy` (the B1 replay's open-loop block: `air`, `hall`, `air_q`, persistence, and `day` for midnight origins); the action used, regime, `prior_id`, `mpc_config_sha256` and a plan summary (status, solve time, heating and top-offset slots, midnight planned electricity) |
 | `climate_days` | completed local day with a decision | coverage of the gate rooms, heat-pump energy and outdoor series, space-heating slots, `valid_heating_day`, the regimes recorded that day |
 | `climate_models` | weekly refit | valid-from day, prior id, parameters, whether the window refitted, window days, model hash, config hashes |
@@ -743,6 +748,34 @@ the private store; no metric exposes one.
   (the newest reading is replaced), `raw_last`, `used_last` and `max_raw_minus_used_24h`. `enabled: false`
   restores the raw inputs (`inputs.room_guard` is then `null`). The climate actuator reads the thermostats from
   Home Assistant, not from this series.
+- **Observer fast restart** (`climate_shadow.live_min_observer_slots`, 8; live decision only;
+  [ADR-0010 amendment 2026-12-03](adr/0010-vacation-mode.md#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss)):
+  a data gap longer than the bridge (`MAX_BRIDGE_SLOTS`, 1 h) restarts the observer from the measured air with
+  the slab at the air temperature. The decision plans from it once it is `live_min_observer_slots` slots old,
+  instead of the replay's 96 (on 2026-12-01 the 96 slots kept the safe state for 24.5 h after the telemetry came
+  back). The observer's error decays by a factor of about 0.8 per slot: on 722 restarts replayed on 2026-10 to
+  2026-12 history, the slab state 8 slots after a restart was within 0.08 K of the long-running state (95th
+  percentile) and the 24 h prediction from it within 0.1 K (largest), against a 24 h prediction error of about
+  0.31 K RMSE; initialising the slab from the recent heat (`air + Q/k`) was no better. The origin of such a
+  decision is a **warm start** (`origin.warm_start: true`, `age_slots` below 96): it is never queued for
+  scoring, so the preregistered scoring, the gates and the refit keep the full 96-slot warm-up unchanged. `no_state`
+  now means an observer younger than `live_min_observer_slots` (or none).
+- **Heat-pump telemetry freshness** (`climate/hp_telemetry.py`, `climate_shadow.heat_pump_telemetry`; live
+  decision inputs only): the heat-pump bridge froze for about 68 h from 2026-11-26 while HA kept the last values,
+  and the decisions planned on them. The age at a slot's end is the end minus the newest HA `last_updated`
+  (Prometheus `hass_last_updated_time_seconds`, fetched with the other series) of `entities`; above
+  `max_age_minutes` (30) every heat-pump signal of the decision (the `sensor.aquarea_*`, `switch.aquarea_*` and
+  `binary_sensor.aquarea_*` entities: heat, outdoor sensor, flow, DHW, compressor) is unknown in that slot, as if
+  no sample had arrived, so the observer bridges at most an hour and restarts after a longer freeze. The set holds
+  the water circuit (as the homelab alert) **and the bridge's power topics**: HA stamps `last_updated` only on a
+  change, and the water-circuit sensors alone were older than 30 min in 281 healthy runs (up to 2.4 h while the
+  unit idled, 2026-09-15 to the outage), while the power topics are re-stamped about every 5 min even at 0 W. With
+  them the freshest age never exceeded 12.2 min outside the outage (2026-09-15 to 2026-12-03, one-minute steps)
+  and crossed 30 min at 2026-11-26 09:00 UTC, half an hour after the bridge's last publication. An HA restart
+  re-stamps every entity: it can hide staleness for `max_age_minutes`, never create it. No sample at all (a
+  Prometheus gap) is an unknown age, never stale. The decision records `inputs.heat_pump_telemetry` and the age
+  is the gauge `climate_heat_pump_telemetry_age_seconds`; the actuator reads the last decision's `stale` flag
+  (the vacation hold below).
 - **Daily heat**: midnight origins, the heat law under the actions against the measured heat, median APE
   on days above 20% of the window's median daily heat. The action is the replayed legacy permission in the
   legacy regime and the **measured space-heating run** in the comfort regime, which is a weaker test
@@ -1582,7 +1615,7 @@ hash.
 | `climate_actuator_not_direct_mode` | gauge 0/1: heating wanted but `Heating_Mode` is not 1 (**alert**) | — |
 | `climate_actuator_floor_override_rooms` | gauge: rooms under a floor override (outside a vacation's absence) | — |
 | `climate_actuator_guard_override_rooms` | gauge: rooms forced to heat by the vacation building guard ([ADR-0010](adr/0010-vacation-mode.md)) | — |
-| `climate_actuator_vacation_fallback_active` | gauge 0/1: a vacation hold is in force (no usable plan while away and the return is far: heating held off, the guard enforced, **no** safe state) | — |
+| `climate_actuator_vacation_fallback_active` | gauge 0/1: a vacation hold is in force (no usable plan or no heat-pump telemetry while away and the return is far: heating held off, the guard enforced, **no** safe state) | — |
 | `climate_actuator_desired_heating`, `_observed_heating` | gauge 0/1 (`Heat+DHW` = 1) | — |
 | `climate_actuator_desired_water_celsius`, `_observed_water_celsius` | gauge | — |
 | `climate_actuator_last_confirmed_write_timestamp_seconds` | gauge | `entity` (`heat_mode`, `water_target`) |
@@ -1591,7 +1624,7 @@ hash.
 | `climate_actuator_fallbacks_total` | counter (**alert on any increase except `shutdown`**) | `reason` |
 | `climate_actuator_heartbeats_total` | counter | `result` (`ok`, `failed`, `dry_run`) |
 | `climate_actuator_floor_overrides_total` | counter: rooms that entered an override (not the vacation guard) | — |
-| `climate_actuator_vacation_fallbacks_total` | counter: entries into the vacation hold; never counted in `fallbacks_total` (no `Heat+DHW` written) | `reason` (the `FALLBACK_REASONS` vocabulary; only the plan's reasons occur) |
+| `climate_actuator_vacation_fallbacks_total` | counter: entries into the vacation hold; never counted in `fallbacks_total` (no `Heat+DHW` written) | `reason` (the `FALLBACK_REASONS` vocabulary; the plan's reasons and `mode_sensor_unavailable` occur) |
 
 `GET /status` carries a `climate_actuator` block (mode, `sends`, `in_control`, guard, fallback, desired, holds,
 `not_direct_mode`, floor-override rooms, observed readings, alert, last write and heartbeat times).
@@ -1619,10 +1652,13 @@ The owner sets **Leave** and **Return** (`climate_shadow.vacation`, two `input_d
   (56 h; 20 s limit), unchanged by the penalty factor
   ([ADR-0010 amendment](adr/0010-vacation-mode.md#amendment-2026-12-03-return-target)).
 - **Actuator.** In `[Leave, ready_at)` every room's floor is the guard (`guard_override_rooms`). In
-  `[Leave, ready_at - lookahead_hours)` a fallback caused by the plan is a **vacation hold**: heating off
-  (`DHW`), the guard still forced, the heartbeat continues, `vacation_fallbacks_total` counts it and
-  `fallbacks_total` does not. A missing room reading or mode sensor, and any fallback from
-  `ready_at - lookahead_hours` on, is the normal safe state. From `ready_at` the normal floors apply.
+  `[Leave, ready_at - lookahead_hours)` a fallback caused by the plan, or by the heat pump's telemetry (the mode
+  sensor unavailable), is a **vacation hold**: heating off (`DHW`), the guard still forced, the heartbeat
+  continues, `vacation_fallbacks_total` counts it and `fallbacks_total` does not. While the mode sensor is
+  unavailable or the last decision found the telemetry stale, the hold writes nothing (a write could not be read
+  back; during the 2026-11-29 outage the safe state was attempted 1223 times), and a room below the guard still
+  forces `Heat+DHW`. No usable room reading, and any fallback from `ready_at - lookahead_hours` on, is the normal
+  safe state (with the restart grace for an unavailable mode sensor). From `ready_at` the normal floors apply.
 - **Unavailable helpers** (a restarting HA) keep the last valid window, in the decision and in the actuator,
   until its end; a cancel (both equal) or a rejected window ends it at once.
 - **Replan.** A change of either helper (not the first state a sync brings) decides the current boundary again
