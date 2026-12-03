@@ -519,3 +519,24 @@ def test_build_job_loads_the_walls_prior_and_falls_back_without_it(tmp_path, mon
     config = load_service_config(write_service_config(tmp_path, **overrides))
     job = build_job(config, data_dir=data, sink=ShadowSink(data), code_version="t", samples=print)
     assert job.walls_prior is None  # logged; vacations are planned by the current model
+
+
+def test_the_recovery_check_simulates_with_the_model_that_plans(monkeypatch):
+    """The recovery check (ADR-0010 amendment 2026-12-03) reads the same inputs as the plan: the
+    three-node model's state and columns when it plans, the two-state model's otherwise."""
+    from battery_optimizer.climate import recovery
+
+    seen = []
+    real = recovery.check
+
+    def spy(inp, *args, **kw):
+        seen.append((inp["model"].name, len(inp["x0"]), inp["ex"].diurnal.shape[1]))
+        return real(inp, *args, **kw)
+
+    monkeypatch.setattr(recovery, "check", spy)
+    rec = _decide(_read(60), _vm(), hours=72)
+    assert rec["planning_model"]["name"] == walls.MODEL_NAME
+    chk = rec["inputs"]["vacation"]["recovery_check"]
+    assert chk is not None and chk["factor"] == 1.5
+    _decide(_read(60), _vm(), hours=72, vs=VacationSettings(model="air_slab"))
+    assert seen == [(walls.MODEL_NAME, 3, 10), ("b2d", 2, 8)]

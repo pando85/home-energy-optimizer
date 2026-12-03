@@ -902,16 +902,19 @@ class ShadowService:
         )
 
     def vacation_view(self, now: datetime) -> dict[str, Any]:
-        """The summary's ``vacation`` object: the helpers now, the warm-up start of the plan."""
+        """The summary's ``vacation`` object: the helpers now, the warm-up start, the return
+        comfort and the recovery check (slack at *now*) of the plan."""
         read = self.vacation_read(now)
         recovery = self.climate.vacation_recovery(read.window) if self.climate else None
         minimum = self.climate.vacation_return_minimum(read.window) if self.climate else None
+        check = self.climate.vacation_recovery_check(read.window, now) if self.climate else None
         return vacation.view(
             read,
             now,
             guard_c=self.config.climate_shadow.vacation.guard_c,
             recovery=recovery,
             return_minimum=minimum,
+            recovery_check=check,
         )
 
     def vacation_return_shortfall(self, view: Mapping[str, Any], now: datetime) -> dict[str, float]:

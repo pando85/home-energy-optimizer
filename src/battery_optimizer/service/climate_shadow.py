@@ -407,7 +407,7 @@ class ClimateShadowJob:
         try:
             series = _cut(self._samples(now), t0)
             start = floor_slot(t0 - self.window, 3600)
-            hours = shadow.decision_hours(self.cfg, inputs, self.settings.vacation, t0)
+            hours = shadow.data_hours(self.cfg, inputs, self.settings.vacation, t0)
             end = t0 + timedelta(hours=hours)
             d = shadow.build_live_data(
                 series, start=start, end=end, config=self.ccfg, site=self.site
@@ -642,6 +642,26 @@ class ClimateShadowJob:
         if (v.get("start"), v.get("end")) != window.key() or not v.get("recovery_start"):
             return None
         return datetime.fromisoformat(v["recovery_start"])
+
+    def vacation_recovery_check(
+        self, window: vacation.VacationWindow | None, now: datetime
+    ) -> dict[str, Any] | None:
+        """The latest plan's recovery check of *window* with its slack taken at *now*
+        (``latest_start - now``), else ``None`` (no check in that decision: never a comfortable
+        value)."""
+        if window is None:
+            return None
+        v = ((self.plan or {}).get("inputs") or {}).get("vacation")
+        if not isinstance(v, Mapping) or (v.get("start"), v.get("end")) != window.key():
+            return None
+        check = v.get("recovery_check")
+        if not isinstance(check, Mapping):
+            return None
+        out = dict(check)
+        if out.get("latest_start"):
+            latest = datetime.fromisoformat(out["latest_start"])
+            out["slack_hours"] = round((latest - now).total_seconds() / 3600.0, 2)
+        return out
 
     def vacation_return_minimum(
         self, window: vacation.VacationWindow | None

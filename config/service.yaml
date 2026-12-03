@@ -475,6 +475,12 @@ climate_shadow:
     # The comfort penalty of the slots from ready_at to Return is this many times the normal one
     # (soft: never infeasible): a shortfall at the return is essentially never optimal.
     return_penalty_factor: 10.0
+    # Recovery check (ADR-0010 amendment 2026-12-03): every decision while away simulates the
+    # fastest warm-up (t_fast); the warm-up must start by ready_at - recovery_factor * t_fast.  When
+    # the look-ahead would begin later, the horizon is extended to the return (at most
+    # recovery_max_horizon_hours); beyond that with no slack left the return comfort is due now.
+    recovery_factor: 1.5
+    recovery_max_horizon_hours: 72
     # The AppDaemon hot-water control's enable helper (ADR-0010 amendment 2026-12-03): switched off at
     # Leave and on again at ready_at (or when the window is cancelled or becomes invalid) by the
     # climate actuator, only when it is allowed to write (climate_actuation live, the owner's select

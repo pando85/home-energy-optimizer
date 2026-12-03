@@ -3,8 +3,11 @@
 - **Status:** **Accepted 2026-11-23 for v1** (owner). v1 is built (this ADR's [Decision](#decision-v1)); the items
   under [After the first vacation](#after-the-first-vacation) are agreed directions, not built, except the observer
   fast restart, built by the [amendment of 2026-12-03](#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss)
-  together with a telemetry freshness check and the hold on telemetry loss, and the empty-house load profile of the
-  battery planner, built by the [amendment of 2026-12-03](#amendment-2026-12-03-vacation-load-profile). and the empty-house model, built as [ADR-0011](0011-three-node-thermal-model-for-vacation-planning.md) (three-node model, on for vacations). Nothing here changes the write
+  together with a telemetry freshness check and the hold on telemetry loss, the empty-house load profile of the
+  battery planner, built by the [amendment of 2026-12-03](#amendment-2026-12-03-vacation-load-profile), the
+  empty-house model, built as [ADR-0011](0011-three-node-thermal-model-for-vacation-planning.md) (three-node model, on
+  for vacations), and the recovery check, built by the
+  [amendment of 2026-12-03 (recovery check)](#amendment-2026-12-03-recovery-check). Nothing here changes the write
   allowlist of [ADR-0009](0009-live-climate-control.md).
 - **Date:** 2026-11-23
 - **Decision owners:** Homelab maintainers (the owner took the decisions below on 2026-11-23)
@@ -142,7 +145,8 @@ window is not invalid), `climate_actuator_vacation_fallbacks_total{reason}`,
 ### 8. Configuration
 
 `climate_shadow.vacation`: `enabled` (true), `start_entity`, `end_entity`, `guard_c` (12.0), `ready_margin_minutes`
-(120), `lookahead_hours` (48), `max_days` (60), and since 2026-12-03 `return_penalty_factor` (10) ([configuration](../configuration.md)).
+(120), `lookahead_hours` (48), `max_days` (60), and since 2026-12-03 `return_penalty_factor` (10), `recovery_factor`
+(1.5) and `recovery_max_horizon_hours` (72) ([configuration](../configuration.md)).
 
 ## Safety
 
@@ -248,9 +252,9 @@ lost the heat-pump telemetry from 2026-11-26 about 08:21 to 08:30 UTC (the last 
 
 Agreed directions, not built:
 
-- **Recovery check:** at every decision during the absence, simulate the fastest warm-up from the current state
-  and extend the horizon (or start now) when it would not fit before `ready_at`; the look-ahead alone covers a
-  one-week trip in late autumn.
+- **Recovery check** (built, [amendment 2026-12-03](#amendment-2026-12-03-recovery-check)): at every decision during
+  the absence, simulate the fastest warm-up from the current state and extend the horizon (or start now) when it
+  would not fit before `ready_at`; the look-ahead alone covers a one-week trip in late autumn.
 - **Observer fast restart** (built, [amendment 2026-12-03](#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss)):
   after hours with heating off the slab sits near the air temperature, so the observer can start from the measured
   rooms instead of waiting 24 h.
@@ -423,7 +427,7 @@ except phase A.
   implemented in `shadow_gates` and read from `climate_vacations`. `climate_shadow.entities.away` and the
   decision's `inputs.away` are removed; the ClimatePlan v1 field `inputs.away` stays, deprecated and always `null`,
   because the [contract](../climate-plan-contract.md) never removes a v1 field.
-- **Phase B: recovery check.** At every decision during an absence, simulate the fastest warm-up (maximum
+- **Phase B: recovery check** (built, [amendment](#amendment-2026-12-03-recovery-check)). At every decision during an absence, simulate the fastest warm-up (maximum
   heating) from the current state. Latest start = `ready_at` - fastest warm-up x 1.5; slack = latest start - now.
   Extend the horizon, up to 72 h, to cover `ready_at` when the warm-up would not fit in the 48 h look-ahead.
   Metric `battery_optimizer_climate_vacation_recovery_slack_hours` and a homelab alert when the slack is below 6 h.
@@ -526,3 +530,70 @@ and start on its changes).
 **Not done.** No hot-water boost or sterilization planning; DHW still belongs to `dhw_control.py` outside the
 absence. A sterilization cycle before the Return, the heat pump's own control while the helper is off, and moving DHW
 into the optimizer remain the open directions above.
+
+## Amendment 2026-12-03 (recovery check)
+
+Owner decision 2026-12-03 (the first item of [After the first vacation](#after-the-first-vacation), now built;
+`climate/recovery.py`). Nothing changes the allowlist, the scoring, the gates or the refit.
+
+1. **Fastest warm-up.** Every decision inside `[start, ready_at)` with an observer state simulates, from that state,
+   heating in every non-DHW slot at the plan's highest water level (the software curve plus the largest offset,
+   clamped to the machine range), the valve cap on the setpoints the plan reads (measured) with the run logic, the
+   decision's forecast outdoor temperature (its last value held beyond it) and the last day's sun, calendar and DHW
+   mask repeated. `t_fast` is the time until every room is within 0.05 K of its return comfort (the
+   [return-target amendment](#amendment-2026-12-03-return-target)), simulated up to a week. The check reads the
+   plan's own decision inputs (model, state, series) through one function (`shadow._planning_inputs`): while the
+   three-node model of [ADR-0011](0011-three-node-thermal-model-for-vacation-planning.md) plans, the check simulates
+   it, with its observer state and gain columns; otherwise the current two-state model.
+2. **Slack.** `latest_start = ready_at - recovery_factor x t_fast` (`climate_shadow.vacation.recovery_factor`, 1.5,
+   1 to 5) and `slack = latest_start - now`. A warm-up that does not finish within the week is **unreachable**:
+   slack `-inf` (it never fits). Without an observer state there is no check (no slack), never a comfortable value.
+3. **Horizon.** While `ready_at` is beyond `lookahead_hours` and `latest_start` falls before `ready_at -
+   lookahead_hours` (the look-ahead would begin too late), the horizon is extended to `end + 6 h`, at most
+   `recovery_max_horizon_hours` (72, 24 to 72), as long as that covers `ready_at`. The live grid is fetched to that
+   cap while away (`shadow.data_hours`).
+4. **Cap reached: the warm-up is due now.** When no horizon up to the cap covers `ready_at` and `slack <= 0`, the
+   plan's comfort minimum reads the return comfort (and its `return_penalty_factor` weight) from the decision on,
+   as if `ready_at` were now, with the terminal term on; the phase, `recovery_start` and the actuator keep the real
+   window. The plan then heats towards the return comfort at once and is re-checked every hour, so it heats while
+   the slack stays at or below zero and coasts again once the warmer house brings it back above. Simplest correct
+   mechanism: no new MILP term, the same soft target (never infeasible). An unreachable target (for example a
+   thermostat setpoint below it, which shuts the valves) means holding the return comfort as far as the valves let
+   the plan, extra kWh rather than a cold return, and the alert below.
+5. **Visible.** `inputs.vacation.recovery_check` (`t_fast_hours`, `latest_start`, `slack_hours`, `reachable`,
+   `factor`, `horizon_extended`, `warmup_due_now`; additive to the contract, `null` without a check) and the gauge
+   `battery_optimizer_climate_vacation_recovery_slack_hours` (`latest_start - now` from the latest decision, `-Inf`
+   unreachable, a sample only in phases `away` and `recovery` and only with a check). The homelab warns below 6 h
+   for 30 min.
+
+**Replay of the first vacation** (the 188 hourly decisions from 2026-11-24 23:00 UTC to `ready_at` on the measured
+house, the telemetry gap bridged as above, each hour's recorded forecast, helper levels and parameters, the live
+observer age of 8 slots). Both planning models, since the check simulates the one that plans:
+
+- **Three-node model** (ADR-0011, prior `b6c4c9af2de4`, the vacation default; driven by
+  `hack/vacation_thermal_fit.py`'s `vacation_model_at`): it planned all 182 decisions with a state. `t_fast` grew from
+  4.3 h at Leave to 9 to 12 h on days 3 to 5 and 12 to 16 h from 11-30; the slack was 181 h at Leave, 27 h at `ready_at
+  - 48 h`, below 6 h from 12-01 15:00 UTC and about 0 (-0.1 h) at 12-02 03:00 UTC. **No extension and no warm-up due
+  now**; the look-ahead plans start the warm-up at 12-02 02:00 to 03:30 UTC and reach every return comfort at
+  `ready_at` (24.2/24.5/24.7 degC), so the plan's start and `latest_start` nearly coincide. The warning (below 6 h for
+  30 min) would have fired from about 12-01 15:30 UTC, some 11 h before that start.
+- **Two-state model** (`vacation.model: air_slab`, `hack/climate_vacation_followup.py recovery`): `t_fast` 4.5 h at
+  Leave, 13 to 20 h on days 2 to 4, 24 to 28 h from 11-29 (it warms up slowly, above); 1.5 `t_fast` stayed below 48 h,
+  so again no extension and nothing due now. The slack crossed 6 h at 11-30 21:00 UTC and 0 at 12-01 01:00 UTC while
+  its plans start at 12-01 09:45 UTC, about 8 h after `latest_start`.
+
+On the house's real trajectory (the safe state from 12-01 07:39) the slack ended negative with both models (the real
+hall was 1.6 K short at Return). The 48 h look-ahead was enough for this one-week trip in late autumn, as expected.
+
+**Solve time** (real data, the committed solver settings, a shared workstation under load, so upper-bound-ish). The
+replays above (24 h, and 49 to 56 h in the look-ahead): one MILP solve at most 5.1 s with the three-node model (15.6 s
+with the two-state one, at 56 h), every solve `optimal`. To exercise the extension the replays were run from 11-29
+15:00 UTC with a larger factor: with the three-node model and `recovery_factor` 5 (`t_fast` 10 to 15 h) the horizon is
+extended from 11-29 19:00 UTC (`ready_at - 72 h`) in 23 decisions, eight of them at the full **72 h**: one MILP solve at
+most 9.1 s, a decision at most 12.1 s; with the two-state model and factor 3, nine at 72 h: at most 1.3 s and 5.4 s.
+All under the 20 s limit; the live `solve_duration_seconds` histogram stays the check.
+
+**Open.** The factor is the only link between the check and the plan: inside the look-ahead the plan still starts
+when the model says (later than `latest_start` by design), so the slack can stay negative through a warm-up that the
+model expects to finish in time. Whether the plan should be made to reach the return comfort `(factor - 1) t_fast`
+early (more kWh) is for the owner after the next trip. With the three-node model the two nearly coincide on this trip.

@@ -45,7 +45,8 @@
       "recovery_start": null,
       "guard_c": 12.0,
       "invalid_reason": null,
-      "return_minimum_c": null
+      "return_minimum_c": null,
+      "recovery_check": null
     }
   },
   "slots": {

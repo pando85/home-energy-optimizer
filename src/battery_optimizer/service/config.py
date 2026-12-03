@@ -24,7 +24,11 @@ import yaml
 from battery_optimizer._env import get_env
 from battery_optimizer.climate.hp_telemetry import TelemetryRule
 from battery_optimizer.climate.room_guard import SpikeRule
-from battery_optimizer.climate.vacation import DhwSwitchSettings, VacationSettings
+from battery_optimizer.climate.vacation import (
+    MAX_HORIZON_HOURS,
+    DhwSwitchSettings,
+    VacationSettings,
+)
 
 from .thermal import DEFAULT_PARAMS
 
@@ -1228,6 +1232,8 @@ _VACATION_KEYS = (
     "return_penalty_factor",
     "model",
     "walls_prior",
+    "recovery_factor",
+    "recovery_max_horizon_hours",
 )
 #: The models ``climate_shadow.vacation.model`` may select (ADR-0011).
 VACATION_MODELS = ("air_slab_walls", "air_slab")
@@ -1323,6 +1329,18 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
     )
     if not 1.0 <= factor <= 1000.0:
         raise ValueError(f"service config: {name}.return_penalty_factor must be in 1 to 1000")
+    recovery = _positive(raw.get("recovery_factor", d.recovery_factor), f"{name}.recovery_factor")
+    if not 1.0 <= recovery <= 5.0:
+        raise ValueError(f"service config: {name}.recovery_factor must be in 1 to 5")
+    cap = _int(
+        raw.get("recovery_max_horizon_hours", d.recovery_max_horizon_hours),
+        f"{name}.recovery_max_horizon_hours",
+    )
+    if not 24 <= cap <= MAX_HORIZON_HOURS:
+        raise ValueError(
+            f"service config: {name}.recovery_max_horizon_hours must be in 24 to "
+            f"{MAX_HORIZON_HOURS} (the MPC horizon is capped at {MAX_HORIZON_HOURS} h)"
+        )
     dhw_raw = _section(raw, "dhw_switch")
     _keys(dhw_raw, f"{name}.dhw_switch", ("enabled", "entity", "debounce_minutes"))
     dhw_entity = dhw_raw.get("entity", d.dhw_switch.entity)
@@ -1361,6 +1379,8 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
         lookahead_hours=lookahead,
         max_days=max_days,
         return_penalty_factor=factor,
+        recovery_factor=recovery,
+        recovery_max_horizon_hours=cap,
         dhw_switch=dhw_switch,
         model=str(model),
         walls_prior=walls_prior,

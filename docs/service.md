@@ -422,6 +422,7 @@ ID, price, timestamp or household reading is a label.
 | `climate_vacation_phase` | gauge 0/1 (state set; [ADR-0010](adr/0010-vacation-mode.md), from the helpers at scrape time) | `phase` (`none`, `scheduled`, `away`, `recovery`, `ready`) |
 | `climate_vacation_invalid` | gauge 0/1: both helpers hold a value and the window is rejected (**alert**); all 0 when valid, empty (the cancel: start equals end) or over | `reason` (`unparseable`, `end_before_start`, `too_long`) |
 | `climate_vacation_return_shortfall_kelvin` | gauge: in phase `ready`, `max(0, return comfort - measured room temperature)` per comfort room (the late-warm-up alert); 0 in every other phase; **no sample** for a room without a usable thermostat reading or without a known return comfort. Thermostats are tracked only with `climate_actuation.mode` `dry_run` or `live` | `room` |
+| `climate_vacation_recovery_slack_hours` | gauge: the recovery check's `latest_start - now` (hours; negative: the warm-up with the safety factor no longer fits; `-Inf`: the return comfort is unreachable in the model), from the latest decision, in phases `away` and `recovery` only; **no sample** in any other phase or when the decision had no check (no observer state) ([ADR-0010 amendment](adr/0010-vacation-mode.md#amendment-2026-12-03-recovery-check)) | — |
 | `climate_shadow_rmse_kelvin`, `climate_shadow_skill_ratio`, `climate_shadow_abs_bias_kelvin`, `climate_shadow_origins` | gauge | `window` (`legacy`, `new`), `horizon` (`1h`, `6h`, `12h`, `24h`) |
 | `climate_shadow_daily_heat_mdape_ratio`, `climate_shadow_valid_weeks`, `climate_shadow_top_offset_share_ratio` | gauge | `window` |
 | `climate_shadow_gate` | gauge 0/1 (state set) | `window`, `criterion` (the six of the preregistration and `verdict`), `status` (`PASS`, `FAIL`, `UNDETERMINED`) |
@@ -1666,6 +1667,13 @@ The owner sets **Leave** and **Return** (`climate_shadow.vacation`, two `input_d
   house of the tests with the committed solver settings: one MILP solve at most 4 s at the default longest horizon
   (56 h; 20 s limit), unchanged by the penalty factor
   ([ADR-0010 amendment](adr/0010-vacation-mode.md#amendment-2026-12-03-return-target)).
+- **Recovery check.** Every decision in `[Leave, ready_at)` simulates the fastest warm-up from its observer
+  state with the plan's model and inputs (every non-DHW slot at the highest water level, the measured valve
+  setpoints, the forecast): `latest_start = ready_at - recovery_factor x t_fast`. When `latest_start` is before
+  `ready_at - lookahead_hours` the horizon is extended to the return (at most `recovery_max_horizon_hours`, 72);
+  when that cannot cover `ready_at` yet and the slack is gone, the plan holds the return comfort from the
+  decision (`warmup_due_now`). `inputs.vacation.recovery_check`, gauge `climate_vacation_recovery_slack_hours`
+  ([ADR-0010 amendment](adr/0010-vacation-mode.md#amendment-2026-12-03-recovery-check)).
 - **Actuator.** In `[Leave, ready_at)` every room's floor is the guard (`guard_override_rooms`). In
   `[Leave, ready_at - lookahead_hours)` a fallback caused by the plan, or by the heat pump's telemetry (the mode
   sensor unavailable), is a **vacation hold**: heating off (`DHW`), the guard still forced, the heartbeat

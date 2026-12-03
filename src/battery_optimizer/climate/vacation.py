@@ -102,6 +102,12 @@ class VacationSettings:
     #: The comfort penalty of the slots from ``ready_at`` to the Return is this many times the
     #: normal one (soft, never infeasible): a shortfall at the return is essentially never optimal.
     return_penalty_factor: float = 10.0
+    #: Recovery check (amendment 2026-12-03, :mod:`.recovery`): the warm-up must start by
+    #: ``ready_at - recovery_factor * t_fast``, the fastest modelled warm-up times this margin.
+    recovery_factor: float = 1.5
+    #: The longest horizon the recovery check extends a decision to (whole hours, at most
+    #: :data:`MAX_HORIZON_HOURS`).
+    recovery_max_horizon_hours: int = 72
     #: The hot-water control's switch, held off during the absence (a write, live actuator only).
     dhw_switch: DhwSwitchSettings = DhwSwitchSettings()
     #: The model that plans while a vacation is active (ADR-0011): ``air_slab_walls`` (the
@@ -321,10 +327,12 @@ def view(
     recovery: datetime | None = None,
     return_minimum: Mapping[str, float] | None = None,
     planning_model: str | None = None,
+    recovery_check: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The contract's vacation object (``inputs.vacation``, the summary's ``vacation``);
     *planning_model* is the model that planned the decision (ADR-0011), ``None`` when unknown
-    (the summary read from the helpers)."""
+    (the summary read from the helpers); *recovery_check* is
+    :meth:`.recovery.RecoveryCheck.to_dict` of the decision, when it ran."""
     w = read.window
     start = w.start if w else read.rejected_start
     end = w.end if w else read.rejected_end
@@ -340,6 +348,7 @@ def view(
         if w and return_minimum
         else None,
         "planning_model": planning_model,
+        "recovery_check": dict(recovery_check) if w and recovery_check else None,
     }
 
 
