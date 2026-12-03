@@ -110,7 +110,7 @@ from typing import Any
 
 import numpy as np
 
-from battery_optimizer.climate import plan_export, vacation
+from battery_optimizer.climate import plan_export, shadow_gates, vacation
 from battery_optimizer.climate.shadow import LiveInputs, detect_optimizer_regime, detect_regime
 from battery_optimizer.config import TariffConfig
 
@@ -171,6 +171,7 @@ from .vacation_load import (
     absence_intervals,
     apply_profile,
     away_end,
+    exclude_vacation_days,
     make_profile,
 )
 from .virtual_battery import SlotStep, intent_energy_kwh, soc_violation, step_virtual_battery
@@ -471,6 +472,11 @@ class ShadowService:
         self.vacation_profile: EmptyHouseProfile | None = None
         self._vacation_profile_key: tuple[Any, ...] | None = None
         self._vacation_profile_attempt: float | None = None
+        #: The history the normal forecast reads with the recorded vacation days left out, and the
+        #: record of it, keyed by what it was built from (:meth:`forecast_history`).
+        self._forecast_history: (
+            tuple[tuple[Any, ...], LoadHistory, dict[str, Any] | None] | None
+        ) = None
         self.forecast_error: str | None = None
 
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bo-planner")
@@ -1257,14 +1263,21 @@ class ShadowService:
         """The load forecast of *starts*: the registered forecaster, and inside the owner's vacation
         window the empty-house profile on the away slots (:mod:`.vacation_load`)."""
         assert self.history is not None
+        history, history_info = self.forecast_history()
         forecast = forecast_load(
-            self.history,
+            history,
             starts,
             tz=self._tz,
             window_days=self.config.planning.forecast_window_days,
             interval_seconds=self._interval,
             forecaster=self.config.planning.load_forecaster,
         )
+        if history_info is not None:
+            forecast = LoadForecast(
+                starts=forecast.starts,
+                load_kwh=forecast.load_kwh,
+                meta={**forecast.meta, "vacation_history": history_info},
+            )
         window = self.vacation_load_window(now)
         if window is None:
             return forecast
@@ -1275,6 +1288,37 @@ class ShadowService:
             self.config.planning.vacation_load,
             tz=self._tz,
         )
+
+    def forecast_history(self) -> tuple[LoadHistory, dict[str, Any] | None]:
+        """The trailing history the normal forecast reads: the recorded vacation days (Leave day to
+        Return day, plus ``history_settle_days``) left out, so the empty-house days do not pull the
+        occupied house's forecast down for weeks after the Return (ADR-0010 amendment 2026-12-03).
+        The record says which days were left out, or why not (too few days left).  The history
+        itself outside a vacation, with the climate shadow or the switch off."""
+        assert self.history is not None
+        settings = self.config.planning.vacation_load
+        shadow = self.config.climate_shadow
+        if (
+            self.climate is None
+            or not settings.enabled
+            or not settings.exclude_history
+            or not (shadow.enabled and shadow.vacation.enabled)
+        ):
+            return self.history, None
+        windows = [(s, e) for s, e, _ in self.climate.recorded_windows()]
+        key = (id(self.history), self.history.fetched_at, tuple(sorted(windows)), settings)
+        cached = self._forecast_history
+        if cached is not None and cached[0] == key:
+            return cached[1], cached[2]
+        settle = timedelta(days=settings.history_settle_days)
+        days = shadow_gates.vacation_days([(s, e + settle) for s, e in windows], self._tz)
+        history, info = exclude_vacation_days(
+            self.history, days, settings, tz=self._tz, interval_seconds=self._interval
+        )
+        if info is not None:
+            log.info("vacation load: forecast history %s", info)
+        self._forecast_history = (key, history, info)
+        return history, info
 
     def vacation_load_window(self, now: datetime) -> vacation.VacationWindow | None:
         """The owner's valid vacation window, read as the climate side reads it (a rejected window
@@ -1367,10 +1411,12 @@ class ShadowService:
         if not (shadow.enabled and shadow.vacation.enabled):
             return None
         plan = self.plans[-1] if self.plans else None
-        used = ((plan.snapshot.forecast_meta if plan else None) or {}).get("vacation_load")
+        meta = (plan.snapshot.forecast_meta if plan else None) or {}
+        used = meta.get("vacation_load")
         return {
             "enabled": self.config.planning.vacation_load.enabled,
             "plan": used,
+            "history": meta.get("vacation_history"),
             "profile": None if self.vacation_profile is None else self.vacation_profile.summary(),
         }
 

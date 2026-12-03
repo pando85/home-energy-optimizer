@@ -171,6 +171,12 @@ planning:
     min_days: 2
     max_age_days: 180
     fallback_quantile: 0.10
+    # The normal forecast's trailing history leaves the recorded vacation days (Leave day to Return
+    # day inclusive, plus history_settle_days), so the empty house does not pull the forecast down
+    # after the Return; with fewer than history_min_days days left the unfiltered history is used.
+    exclude_history: true
+    history_settle_days: 0
+    history_min_days: 14
   # Read-only thermal state and derate prediction (docs/planning/thermal-derate-aware-planning.md,
   # docs/service.md "Thermal shadow").  off (default): nothing is read, recorded or exposed, today's
   # service byte for byte.  shadow: reads Omnibattery's Temperature Charge Limit entities and the

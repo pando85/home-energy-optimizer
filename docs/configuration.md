@@ -235,6 +235,9 @@ Behaviour, records and numbers: [battery-load-forecast](components/battery-load-
 | `min_days` | 2 | Whole days of recorded away slots needed for the recorded profile (else the fallback) |
 | `max_age_days` | 180 | A recorded window that ended longer ago is not used |
 | `fallback_quantile` | 0.10 | Fallback: this quantile by local hour of the trailing 28-day history, below 1 |
+| `exclude_history` | true | The normal forecast's trailing history leaves the recorded vacation days (Leave day to Return day inclusive); they still feed the profile ([battery-load-forecast](components/battery-load-forecast.md#history-leaves-the-vacation-days-2026-12-03)) |
+| `history_settle_days` | 0 (0 to 7) | Days after the Return also left out of that history; 0 measured best on three past absences |
+| `history_min_days` | 14 (1 to 28) | Fewer usable days left than this after the exclusion: the unfiltered history is used and the plan record says `too_few_days` |
 
 `hack/vacation_load_profile.py --prometheus-url <url> --window <leave> <return> [--replay]` replays a past
 window read-only (forecast error before and after, and with `--replay` the day-ahead battery plan).

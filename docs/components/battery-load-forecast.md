@@ -14,7 +14,8 @@ runs it as the causal mode of `day_ahead` and `rolling_horizon`. Owner: this rep
   Config `planning.load_forecaster: trailing_mean`, `planning.forecast_window_days: 28`.
 - **Out:** kWh per slot over the planning horizon, with `forecast_meta` provenance. Inside an owner-set
   vacation window the away slots carry the [empty-house profile](#vacation-load-profile-2026-12-03) instead
-  (`forecast_meta.vacation_load` says which).
+  (`forecast_meta.vacation_load` says which). The trailing history itself leaves the recorded vacation days
+  ([history hygiene](#history-leaves-the-vacation-days-2026-12-03), `forecast_meta.vacation_history`).
 - **Also in:** the owner's Leave and Return helpers, read as the climate side reads them
   ([ADR-0010](../adr/0010-vacation-mode.md)), and the `climate_vacations` records. Config
   `planning.vacation_load` ([configuration](../configuration.md#vacation-load-profile-planningvacation_load)).
@@ -132,11 +133,46 @@ heat the warm-up needs. A day-ahead battery replay of the eight local days (`--r
 only through the forecast): grid import 120.9 to 121.9 kWh, charge 21.4 to 26.3 kWh, discharge 16.8 to 20.8 kWh,
 meter cost 26.85 to 26.28 EUR (-2.1 %). A sanity check, not a gate: the live planner replans every slot.
 
-**Not done.** (1) After the Return the 28-day window still holds the empty days (up to 28 days, about 2 kWh a day
-under-forecast after a week away); leaving them out needs a guard for a window with too little left. (2) The
-warm-up's heat is under-forecast; the climate plan's predicted electricity per slot would be the source, and it is
-not exported. (3) The profile is refreshed once per local day: a vacation set mid-day plans on the fallback or
+**Not done.** (1) The warm-up's heat is under-forecast; the climate plan's predicted electricity per slot would be
+the source, and it is not exported. (2) The profile is refreshed once per local day: a vacation set mid-day plans on the fallback or
 the older records until the next tick (at most a minute) and on the day's history until midnight.
+
+## History leaves the vacation days (2026-12-03)
+
+**Why.** After the Return the 28-day trailing mean still held the empty-house days (up to 28 days): the first
+vacation's 8 days are 29 % of the window, so the forecast of an occupied day was about 2 kWh a day low for weeks.
+
+**What.** The history the normal forecast reads (`ShadowService.forecast_history`, `vacation_load.exclude_vacation_days`)
+has every slot of the recorded vacation days marked unusable: the local days from the Leave day to the Return day
+inclusive of every window in `climate_vacations` (the helper the gate and the climate refit use,
+`shadow_gates.vacation_days`), plus `planning.vacation_load.history_settle_days` (default 0) after the Return. The
+days still feed the empty-house profile above (it reads its own fetch of the away slots). Switch
+`planning.vacation_load.exclude_history` (default on; off, or `vacation_load.enabled: false`, is the unfiltered
+history as before). Needs the climate shadow and its vacation mode, like the profile.
+
+**Guard.** With fewer than `history_min_days` (14) days left that have at least half their slots usable, the
+unfiltered history is used. **Record:** `forecast_meta.vacation_history` of every plan while a recorded vacation day
+lies in the history: `applied`, `excluded_days`, `days_left`, `min_days`, and `reason: too_few_days` when not
+applied; `/status` `vacation_load.history` and the gauge `..._vacation_load_history_excluded_days` (0 when not
+applied); a log line when the filtered history is rebuilt. Nothing is recorded outside a vacation.
+
+**Offline check** (`hack/vacation_load_profile.py --after-days 14 --settle N`: the trailing-mean forecast on each
+day after the Return, history cut at that day's midnight, against the measured gross load; before = full history,
+after = the window's own days left out):
+
+| Return | Days | Actual kWh/day | Before | After | Bias before (W/slot) | Bias after | MAE before / after |
+|---|---|---|---|---|---|---|---|
+| First vacation (2026-12-02), the one day with data yet (0.67 day) | 1 | 28.7 | 17.7 | 19.4 | -459 | -389 | 656 / 657 W |
+| An absence, October to November 2025 | 14 | 17.4 | 12.0 | 13.7 | -222 | -154 | 330 / 329 W |
+| An absence, December 2025 to January 2026 | 14 | 20.4 | 15.3 | 17.5 | -213 | -120 | 426 / 430 W |
+| An absence, February to March 2026 | 14 | 16.7 | 14.0 | 16.6 | -115 | -7 | 301 / 322 W |
+
+(The Return day itself is excluded from the scored days, it is a warm-up day: 12-02 of the first vacation measured
+23.5 against 18.0 forecast before and 19.6 after.) The exclusion removes 1.6 to 2.6 kWh a day of the under-forecast
+(1.7 on the first vacation's one day) and most of the bias on the quietest absence; the per-slot MAE does not move
+(a thinner history is a little noisier). What remains is the heat pump's post-return heating, which a trailing
+mean of occupied days cannot see (first vacation: 28.7 kWh a day measured, 19.4 forecast). **Settling days did not
+help:** 1 and 2 extra days left out made the bias 5 to 14 W worse than 0 on all three absences, so the default is 0.
 
 ## KPIs
 
@@ -151,7 +187,7 @@ below use `plan="day_ahead"` or `"final"`; metrics are prefixed `battery_optimiz
 | Bias, actual minus forecast | `increase(load_actual_kwh_total{plan}[1d]) - increase(load_forecast_kwh_total{plan}[1d])`; offline `bias_kwh_per_slot` |
 | Daily energy error % | `100 * (increase(load_forecast_kwh_total{plan}[1d]) / increase(load_actual_kwh_total{plan}[1d]) - 1)`; offline `daily[].error_pct` (complete local days only in `mean_abs_daily_error_pct`) |
 | Forecast vs actual power | `slot_load_forecast_watts{plan}` against the measured house load |
-| Vacation profile in use | `battery_optimizer_vacation_load_profile{source}`, `..._vacation_load_slots`, `..._vacation_load_profile_daily_kwh`; the error KPIs above over the away phase (`hack/vacation_load_profile.py` offline) |
+| Vacation profile in use | `battery_optimizer_vacation_load_profile{source}`, `..._vacation_load_slots`, `..._vacation_load_profile_daily_kwh`, `..._vacation_load_history_excluded_days` (vacation days left out of the normal forecast's history); the error KPIs above over the away phase (`hack/vacation_load_profile.py` offline) |
 
 Offline, per slot and over a window: `uv run python hack/day_ahead_kpis.py --from <day> --to <day>`; compare the
 two plans over the same window.
