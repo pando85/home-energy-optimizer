@@ -6,7 +6,7 @@
   before/after comparison ([design section 12](comfort-controller-design.md#12-evaluation)).
 - **Review:** the owner reviews these criteria **together with the homelab comfort-controller PR before
   go-live**. Thresholds change **only before go-live**, through a dated, visible amendment (section 4). After
-  go-live nothing here is edited except to add a result.
+  go-live nothing here is edited except to add a result or a declared deviation (section 6).
 - **Not in scope:** euro figures, savings and absolute energy totals. Every criterion is relative to a
   stated baseline or a physical unit.
 - **Context:** [C2 recovery, section 7](climate-c2-recovery.md#7-status-2026-10-31-b0-results-r0-to-r2) and the
@@ -102,3 +102,13 @@ old criteria exactly. Where a row and section 1, 2 or 3 differ, the row applies.
 - The validity definition (section 1) and the room list (design section 3; for section A fixed by the amendment of 2026-10-31). The degree-day base follows `hack/system_sim.py`.
 - The per-room comfort amendment of 2026-11-05 (section 4): the per-room wording, the denominator of the day-minimum share and the fallback to the defaults for a missing or out-of-range helper value. Reviewed by the owner on 2026-11-05: the shares against the default values are information only, not a gate.
 - The go-live date: it fixes the start of the new regime and the end of the legacy window. It is set in the service config (`climate_shadow.go_live`); a date read from the records is never used (amendment of 2026-10-31).
+
+## 6. Declared deviations (after go-live)
+
+Thresholds and definitions are frozen after go-live (header). A change to the live system that affects which
+records a verdict reads, or what they measure, is declared here with its date and its effect; the criteria above
+are not edited.
+
+| Date | What changed | Effect on the verdicts |
+|---|---|---|
+| 2026-12-03 | The live plan's valve cap reads the measured thermostat setpoints (`comfort.valve_setpoints: measured` in `config/climate-mpc.yaml`, first vacation follow-up, [climate-mpc](../components/climate-mpc.md)) | The model under test (the prior `2311c010392f`, the weekly refit, which the new lineage resumes, the observer), the prediction basis (measured heat and outdoor) and the heat-delivery criterion (which already reads the measured setpoints) are unchanged. The MPC config hash changes, so the live report's lineage (prior plus MPC config) restarts on the deploy day: section A's new-regime verdict reads the records of the new lineage, and the records of the old lineage in the new window (from 2026-11-25 to the deploy day, nearly all of them vacation days) are reported separately, never pooled. The heating the plans command changes (fewer, later warm-up slots), as any MPC config change does; section B compares regimes, not lineages, and is not affected beyond that |

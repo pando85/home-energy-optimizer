@@ -198,6 +198,51 @@ What to collect on this vacation (most of it is already recorded; the gaps are m
 6. **Gap, hardware:** room humidity (for the data-driven guard) and a floor-surface temperature (to separate the
    heated slab from the slow envelope node). Not available for this trip.
 
+## Data from the first vacation
+
+The first window (Leave 2026-11-25 00:00, Return 2026-12-02 22:00 local, [regime log](../components/regime-log.md))
+lost the heat-pump telemetry from 2026-11-26 about 07:55 UTC to 2026-12-01 about 07:39 UTC, so the 48 h look-ahead
+and the vacation hold never ran live and the warm-up started as the safe-state fallback. Follow-up analysis of
+2026-12-03 (private outputs in the data dir; `hack/climate_vacation_followup.py`, `hack/absence_analysis.py`):
+
+- **The plans under-predicted the delivered heat by about 1.7x, and the cause is the valve input, not the heat
+  law.** The plan's valve cap assumed the design's thermostat setpoints (minimum + 0.5 K) while the real, manual
+  setpoints were 25/27/24 degC, so it shut the bedroom and office T valves once they passed 21.25 degC. Driven by
+  the heating the unit really executed from each decision's origin, the model gives 0.56 to 0.66 of the measured
+  heat with the assumed setpoints and 0.95 to 1.05 with the measured ones (live days before the trip, the days
+  after the gap and the 12-02 warm-up); the prior's heat law was not recalibrated: a refit on the live slots
+  does no better out of sample. **Fixed:** the plan reads the measured setpoints
+  (`comfort.valve_setpoints: measured`, [climate-mpc](../components/climate-mpc.md)). The heat cap above about
+  10 K of water-minus-slab stays weakly identified (about 30% above the capped law in 20 live slots).
+- **The thermal model is slow on warm-ups even with the right heat**: -0.6 K at `ready_at` on the 12-02 warm-up
+  (11 h), -1.0 K at 24 h on the safe-state warm-up of 12-01 (room mean 19.3 to 21 degC in 6.75 h measured, about 30 h
+  modelled). With the 2 h margin this errs early (extra kWh), not cold.
+- **Coasting:** the hourly plans' 24 h-ahead room-mean error went from +0.1 K on day 1 to -0.4, -0.6, -0.7 and
+  -0.8 K on days 2 to 5 (from day 2 the observer read the frozen outdoor value); open loop from Leave the model is
+  +0.8 K at 24 h and -2.7 K at 120 h; the house settled at about 19 degC, 13 K above outdoor. This matches the five
+  past absences: structural, not an occupancy gain (section above). A free refit of the two-state model on the
+  coasting windows, left out one absence at a time, predicts this trip within 0.35 K up to 120 h (pooled over the
+  six absences about 0.4 K RMSE), but it puts the capacity in a slow node and never completes a warm-up, so it is
+  no planning model. The hourly re-anchoring keeps the effect on a 24 h plan small; it matters for the 48 h
+  look-ahead (the model sees the house colder than it is and starts early). **Not changed now**; see the
+  empty-house model below.
+- **Replay of the 48 h look-ahead** (offline, `hack/climate_vacation_followup.py lookahead`: the decisions from
+  `ready_at - 48 h`, 2026-11-30 19:00 UTC, with the recorded forecasts, helper levels and model parameters, the
+  telemetry gap bridged with no space heat and the issued outdoor forecast, the observer on the measured rooms,
+  the measured valve setpoints and the return target of the [amendment](#amendment-2026-12-03-return-target)).
+  The house really coasted with heating off until the gap ended, as the replayed plans had it, so the 13 hourly
+  decisions to 12-01 07:00 UTC are anchored on data. They agree: **warm-up start 2026-12-01 09:45 to 10:00 UTC,
+  about 33 h before `ready_at`**, 132 to 133 heating slots to `ready_at` at 27 to 35 degC water (mostly 27 to 31),
+  and predicted rooms at `ready_at` of 24.2 (bedroom), 24.5 to 24.6 (hall-kitchen, its day minimum) and 24.8 degC
+  (office T). The predicted electricity to `ready_at` is about 1.8 times what the safe state from 07:39 UTC and the
+  live plan from 12-02 08:10 UTC used, which reached 23.5/22.9/24.0 degC: the hall's 1.6 K more costs that much in
+  the model because its warm-up is slow (above), so the real need is likely lower and the real rooms warmer than
+  predicted (0.5 to 1 K). With the design's setpoints (the old valve input) the replay heats from the first
+  decision on, 30% more slots, and still predicts the hall 0.7 K short at `ready_at`: the valve fix is what makes
+  the 48 h plan reach the target at all.
+- **Not collected:** visits, window and door states (owner's log), the base internal gains while empty, solar,
+  room humidity and a floor-surface temperature (no hardware); the hot-water tank data cover only about 1.4 days.
+
 ## After the first vacation
 
 Agreed directions, not built:
@@ -208,9 +253,13 @@ Agreed directions, not built:
 - **Observer fast restart** (built, [amendment 2026-12-03](#amendment-2026-12-03-observer-fast-restart-telemetry-freshness-and-the-hold-on-telemetry-loss)):
   after hours with heating off the slab sits near the air temperature, so the observer can start from the measured
   rooms instead of waiting 24 h.
-- **Empty-house model:** the past absences show the error is structural, not an occupancy gain (section above). Try a
-  third, slow envelope state (or a neighbour boundary) and a heat cap calibrated on the measured warm-ups,
-  validated on held-out absences including this trip; correct it online from the first hours of each absence.
+- **Empty-house model:** the past absences and this trip show the error is structural, not an occupancy gain
+  ([data](#data-from-the-first-vacation)). Plan: a third, slow envelope state between the air and outdoor (the
+  free coasting refit's slow node), fitted jointly on the coasting windows and the warm-ups so it also fixes the
+  slow modelled warm-up, validated on held-out absences (six so far) and on the live days, behind a config switch;
+  then the heat cap on cold-house recoveries at high water. Not worth a vacation-only `q0`/`ua` tweak: no single
+  value fits day 1 and day 5 (the refits of the earlier analysis). The gate's model is not touched by this (it
+  would be a new candidate with its own preregistration).
 - **Data-driven guard:** room humidity sensors, then a damp/mould limit computed from indoor humidity instead of
   the fixed 12 degC.
 - **Gate exclusion:** write the declared deviation into the preregistration and leave vacation days out of the
