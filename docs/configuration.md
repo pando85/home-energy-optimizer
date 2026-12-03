@@ -183,6 +183,9 @@ Two more keys of `climate_shadow` (live decision only; [ADR-0010 amendment 2026-
 | Key | Default | Meaning |
 |---|---|---|
 | `live_min_observer_slots` | `8` (1 to 96) | After a data gap restarts the observer, the decision plans again once it is this many 15-minute slots old (a warm start, recorded as `origin.warm_start` and never scored); the replay, the gates and the scoring keep 96 |
+| `refit_guard.enabled` | `true` | `false`: every weekly `ua`/`q0` refit is applied as fitted |
+| `refit_guard.max_change` | `0.5` (above 0, at most 5) | A refit whose `ua` or `q0` is further than this fraction from the last accepted refit (the prior until there is one; the scale is at least half the prior's value) is rejected: the last parameters stay, `climate_refit_rejections` gets a record, `/status` `climate_shadow.refit_rejected` shows it and the candidate is retried once a day ([ADR-0010 amendment 2026-12-03 (refit guard)](adr/0010-vacation-mode.md#amendment-2026-12-03-refit-guard)) |
+| `refit_guard.max_prior_deviation` | `1.0` (above 0, at most 10) | The same for the distance from the season prior, as a fraction of the prior's value |
 | `heat_pump_telemetry.enabled` | `true` | `false`: the heat-pump inputs are used however old they are |
 | `heat_pump_telemetry.max_age_minutes` | `30` (15 to 360) | A slot whose newest `last_updated` among `entities` is older than this at its end has every heat-pump input of the decision unknown |
 | `heat_pump_telemetry.entities` | the water circuit (`sensor.aquarea_outlet_temperature`, `_inlet_temperature`, `_pump_flow`, `_outside_ambient_temperature`) and the bridge's power topics (`sensor.aquarea_heat_power_consumed`, `_heat_power_produced`, `_dhw_power_consumed`) | Read from Prometheus `hass_last_updated_time_seconds`; keep sensors that are re-stamped while the bridge runs even when the unit idles (the water circuit alone goes up to 2.4 h without an update) |

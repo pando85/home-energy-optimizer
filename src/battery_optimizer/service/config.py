@@ -23,6 +23,7 @@ import yaml
 
 from battery_optimizer._env import get_env
 from battery_optimizer.climate.hp_telemetry import TelemetryRule
+from battery_optimizer.climate.refit_guard import RefitGuard
 from battery_optimizer.climate.room_guard import SpikeRule
 from battery_optimizer.climate.vacation import (
     MAX_HORIZON_HOURS,
@@ -410,6 +411,8 @@ class ClimateShadowSettings:
     #: Heat-pump inputs are unknown in the decision where the unit's telemetry is stale
     #: (``climate/hp_telemetry.py``); on by default.
     heat_pump_telemetry: TelemetryRule = field(default_factory=TelemetryRule)
+    #: Plausibility bounds of the weekly ua/q0 refit (``climate/refit_guard.py``); on by default.
+    refit_guard: RefitGuard = field(default_factory=RefitGuard)
 
     def entities(self) -> tuple[str, ...]:
         return tuple(
@@ -1226,7 +1229,9 @@ _CLIMATE_SHADOW_KEYS = (
     "vacation",
     "live_min_observer_slots",
     "heat_pump_telemetry",
+    "refit_guard",
 )
+_REFIT_GUARD_KEYS = ("enabled", "max_change", "max_prior_deviation")
 _TELEMETRY_KEYS = ("enabled", "max_age_minutes", "entities")
 _VACATION_KEYS = (
     "dhw_switch",
@@ -1278,6 +1283,27 @@ def _parse_spike_guard(raw: Mapping[str, Any]) -> SpikeRule:
     if rule.max_hold_minutes < rule.window_minutes:
         raise ValueError(f"service config: {name}.max_hold_minutes must be at least window_minutes")
     return rule
+
+
+def _parse_refit_guard(raw: Mapping[str, Any]) -> RefitGuard:
+    """``climate_shadow.refit_guard``: plausibility bounds of the weekly ua/q0 refit."""
+    name = "climate_shadow.refit_guard"
+    _keys(raw, name, _REFIT_GUARD_KEYS)
+    d = RefitGuard()
+    change = _positive(raw.get("max_change", d.max_change), f"{name}.max_change")
+    deviation = _positive(
+        raw.get("max_prior_deviation", d.max_prior_deviation), f"{name}.max_prior_deviation"
+    )
+    if change > 5.0 or deviation > 10.0:
+        raise ValueError(
+            f"service config: {name}.max_change must be at most 5 and "
+            "max_prior_deviation at most 10"
+        )
+    return RefitGuard(
+        enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
+        max_change=change,
+        max_prior_deviation=deviation,
+    )
 
 
 def _parse_telemetry(raw: Mapping[str, Any]) -> TelemetryRule:
@@ -1488,6 +1514,7 @@ def _parse_climate_shadow(raw: Mapping[str, Any]) -> ClimateShadowSettings:
         vacation=_parse_vacation(_section(raw, "vacation")),
         live_min_observer_slots=min_slots,
         heat_pump_telemetry=_parse_telemetry(_section(raw, "heat_pump_telemetry")),
+        refit_guard=_parse_refit_guard(_section(raw, "refit_guard")),
     )
 
 

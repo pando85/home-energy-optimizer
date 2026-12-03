@@ -1211,7 +1211,8 @@ class ServiceMetrics:
         )
         self.climate_refits = Counter(
             f"{PREFIX}_climate_shadow_refits",
-            "Weekly re-estimations by outcome (refitted, prior_kept)",
+            "Weekly re-estimations by outcome (refitted, prior_kept, rejected by the plausibility "
+            "bounds: the last parameters stay)",
             ["result"],
             registry=r,
         )
@@ -1224,7 +1225,7 @@ class ServiceMetrics:
                 self.climate_plan_served.labels(endpoint=endpoint, result=result)
         for result in ("scored", "expired", "failed"):
             self.climate_scores.labels(result=result)
-        for result in ("refitted", "prior_kept"):
+        for result in ("refitted", "prior_kept", "rejected"):
             self.climate_refits.labels(result=result)
         for result in ("written", "failed"):
             self.pvpc_snapshots.labels(result=result)

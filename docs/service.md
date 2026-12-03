@@ -406,7 +406,7 @@ ID, price, timestamp or household reading is a label.
 | `climate_shadow_solves_total` | counter | `status` (`optimal`, `gap`, `time_limit`, `infeasible`, `error`) |
 | `climate_shadow_solve_duration_seconds` | histogram (one MILP solve) | — |
 | `climate_shadow_scores_total` | counter | `result` (`scored`, `expired`, `failed`) |
-| `climate_shadow_refits_total` | counter | `result` (`refitted`, `prior_kept`) |
+| `climate_shadow_refits_total` | counter | `result` (`refitted`, `prior_kept`, `rejected` by the [refit guard](adr/0010-vacation-mode.md#amendment-2026-12-03-refit-guard): the last parameters stay) |
 | `climate_shadow_up`, `climate_shadow_scoring_queue` | gauge | — |
 | `climate_shadow_last_run_timestamp_seconds`, `climate_shadow_last_refit_timestamp_seconds` | gauge | — |
 | `climate_shadow_regime` | gauge 0/1 (the regime at the last run) | `regime` (`legacy`, `comfort`, `comfort_off`, `unknown`) |
@@ -713,6 +713,7 @@ readiness or the battery planner.
 | `climate_scores` | scored origin | `room_mean` per horizon (the gate): `heat`, `heat_plan_weather`, `persistence` errors in K of the comfort-room mean `t_air`; `design_rooms` (diagnostic: the four thermostat rooms with their prior-season offsets); `accuracy` (the B1 replay's open-loop block: `air`, `hall`, `air_q`, persistence, and `day` for midnight origins); the action used, regime, `prior_id`, `mpc_config_sha256` and a plan summary (status, solve time, heating and top-offset slots, midnight planned electricity) |
 | `climate_days` | completed local day with a decision | coverage of the gate rooms, heat-pump energy and outdoor series, space-heating slots, `valid_heating_day`, the regimes recorded that day |
 | `climate_models` | weekly refit | valid-from day, prior id, parameters, whether the window refitted, window days, model hash, config hashes |
+| `climate_refit_rejections` | candidate rejected by the refit guard (at most once a day) | day, the reasons, the candidate `ua`/`q0`, the window, the hash of the model that stays |
 
 Every row carries `schema_version`, `code_version` and `written_at`. Energy figures are internal values of
 the private store; no metric exposes one.

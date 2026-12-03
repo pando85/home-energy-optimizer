@@ -49,6 +49,7 @@ from battery_optimizer.climate import (
     b2d,
     hp_telemetry,
     plan_export,
+    refit_guard,
     room_guard,
     shadow,
     shadow_gates,
@@ -252,6 +253,9 @@ class ClimateShadowJob:
         self._vacation_last: vacation.VacationWindow | None = None
         #: Why the last due refit was not run (``vacation_too_few_days``), else ``None``.
         self.refit_paused: str | None = None
+        #: The last candidate the plausibility bounds rejected (day, reasons, parameters), else
+        #: ``None``; the candidate is retried once per local day (the data changes daily).
+        self.refit_rejected: dict[str, Any] | None = None
         #: The earliest warm-up start that has begun, per window (sticky, for the phase).
         self._recovery: dict[tuple[str, str], datetime] = {}
         #: The heat-pump telemetry at the last decision (:func:`.hp_telemetry.summary`), ``None``
@@ -709,7 +713,24 @@ class ClimateShadowJob:
                 self.refit_paused = "vacation_too_few_days"
                 return
         self.refit_paused = None
+        rejected = self.refit_rejected
+        if self.model is not None and rejected is not None and rejected["day"] == today.isoformat():
+            return  # today's candidate was rejected; the data does not change before tomorrow
         model = shadow.refit(self.prior, d, self.cfg, today, skip_days=skip)
+        if model["refitted"] and not self._plausible(model, today, now):
+            if self.model is not None:
+                return
+            # no model yet: the prior stands in rather than an implausible fit
+            params = dict(self.prior.prior.params)
+            model = {
+                **model,
+                "params": params,
+                "refitted": False,
+                "guard_rejected": self.refit_rejected["reasons"] if self.refit_rejected else [],
+                "model_hash": shadow.model_hash(self.prior.prior_id, params),
+            }
+        else:
+            self.refit_rejected = None
         model["kind"] = "climate_model"
         model["mpc_config_sha256"] = self.cfg.sha256
         model["climate_config_sha256"] = self.ccfg.sha256
@@ -720,6 +741,47 @@ class ClimateShadowJob:
             self.metrics.climate_refits.labels(
                 result="refitted" if model["refitted"] else "prior_kept"
             ).inc()
+
+    def _plausible(self, model: dict[str, Any], today: date, now: datetime) -> bool:
+        """Whether the refit candidate *model* passes the plausibility bounds
+        (:mod:`battery_optimizer.climate.refit_guard`); a rejection is logged once per day,
+        counted, recorded in ``climate_refit_rejections`` and shown in ``/status``."""
+        last = None if self.model is None else self.model.get("params")
+        reasons = refit_guard.check(
+            self.settings.refit_guard,
+            tuple(model["reestimated"]),
+            model["params"],
+            last,
+            self.prior.prior.params,
+        )
+        if not reasons:
+            return True
+        self.refit_rejected = {
+            "day": today.isoformat(),
+            "reasons": reasons,
+            "candidate": {n: model["params"][n] for n in model["reestimated"]},
+            "window": model["window"],
+        }
+        log.warning(
+            "climate shadow refit rejected, the last parameters stay: %s", "; ".join(reasons)
+        )
+        self._write(
+            "climate_refit_rejections",
+            now,
+            {
+                "kind": "climate_refit_rejection",
+                "day": today.isoformat(),
+                "prior_id": self.prior.prior_id,
+                "mpc_config_sha256": self.cfg.sha256,
+                "reasons": reasons,
+                "candidate": self.refit_rejected["candidate"],
+                "kept_model_hash": None if self.model is None else self.model.get("model_hash"),
+                "window": model["window"],
+            },
+        )
+        if self.metrics is not None:
+            self.metrics.climate_refits.labels(result="rejected").inc()
+        return False
 
     def _score_due(self, d, now: datetime) -> int:
         oldest = now - timedelta(days=self.settings.score_lookback_days)
@@ -792,6 +854,7 @@ class ClimateShadowJob:
             "last_refit_at": self.refit_at,
             "refit_paused": self.refit_paused,
             "refit_window": (self.model or {}).get("window"),
+            "refit_rejected": self.refit_rejected,
             "heat_pump_telemetry_age_s": (self.heat_pump_telemetry or {}).get("age_s"),
             "walls": None
             if self.walls_prior is None

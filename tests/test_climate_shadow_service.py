@@ -39,6 +39,7 @@ DHW_PLAN = "input_text.comfort_dhw_plan"
 ENABLED = {
     "climate_shadow.enabled": True,
     "climate_shadow.prior": "abcdef",
+    "climate_shadow.refit_guard.enabled": False,  # the synthetic house fits to the bounds
     "archive.weather_forecast.enabled": True,
 }
 
