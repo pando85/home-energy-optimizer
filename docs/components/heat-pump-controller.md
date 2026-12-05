@@ -116,6 +116,11 @@ Not fitted: the rules and `min_hours` were chosen by the owner. What exists is t
 ## Assumptions
 
 - Mode command path `input_select.heishamon_heatmode` is reliable (years of operation, owner decision).
+  It is only a request: the helper-to-MQTT automations carry it to the CZ-TAW1B bridge, and the bridge
+  must accept commands. The GoHeishaMon v2.0.0 firmware (2026-12-04) enforces `Readonly` at a command
+  policy gate; a read-only config blocked every write for about 13 h while the helpers still showed the
+  requested values ([regime log](regime-log.md), 2026-12-05). The actuator's readback against the observed
+  pump state detects a refused command (`readback_timeout`); the helper state alone does not.
 - The pump runs a fixed direct water target; the stored heating curve is inactive
   ([C7-F](../planning/climate-flow-calibration-optimization.md)).
 - Setpoints are manual and high enough that comfort-room valves stay open.
@@ -177,3 +182,7 @@ calibration above (rule versions, `min_hours`, the S1 to S3 comfort history) des
 the baseline of the before/after comparison. The 28-day settling clock runs until 2026-12-16; recalibrate by the
 section above on the window after it. Space heating is off for the season at the switch (operating mode `DHW` until the
 owner's first heating day), so the first live ticks are a handover check, not a comfort result.
+2026-12-05: the CZ-TAW1B bridge runs GoHeishaMon v2.0.0 (since 2026-12-04); its read-only trial config
+blocked the write path from 2026-12-04 18:45 to 2026-12-05 07:53 local (pump stuck `Heat+DHW`, Z1 34 degC;
+[regime log](regime-log.md)). Writable again since the owner-approved `Readonly=false` apply of 2026-12-05;
+exclude the outage window from calibration and scoring windows. The settling clock is not restarted.
