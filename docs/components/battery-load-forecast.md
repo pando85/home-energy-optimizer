@@ -20,7 +20,10 @@ runs it as the causal mode of `day_ahead` and `rolling_horizon`. Owner: this rep
   ([ADR-0010](../adr/0010-vacation-mode.md)), and the `climate_vacations` records. Config
   `planning.vacation_load` ([configuration](../configuration.md#vacation-load-profile-planningvacation_load)).
 - **Consumers:** [battery-optimizer](battery-optimizer.md) (charge is capped at the import limit minus
-  forecast load). Optional input: [hp-consumption-forecast](hp-consumption-forecast.md).
+  forecast load). Optional input: [hp-consumption-forecast](hp-consumption-forecast.md), built
+  (`planning.heat_pump_plan`, on by default): with it on and the climate actuation live, the slots the
+  climate plan covers read LF-0 of the gross load minus the measured space heating plus the plan's heating
+  electricity (`forecast_meta.heat_pump_plan`).
 
 ## Calibrated on
 
@@ -95,7 +98,8 @@ climate side reads them, a rejected window does not count; the last window is he
 unavailable) the forecast of every slot that starts in `[Leave, ready_at - warmup_hours)` (the *away phase*,
 `warmup_hours` 36) is the empty-house profile. From there to the Return the heat pump warms the house up and the
 normal forecast runs (its heat-pump part is the trailing history, as always); slots after the Return are the normal
-forecast. The battery planner does not read the climate plan: only the owner's window (ADR-0006 boundary).
+forecast. The vacation profile does not read the climate plan: only the owner's window (ADR-0006 boundary); the
+optional `planning.heat_pump_plan` input below the away phase is separate.
 
 - **Profile.** The median by local hour of day of the whole-house gross load (kWh per slot) over the away slots
   `[start + 2 h, min(ready_at, end) - warmup_hours)` of the recorded windows (`climate_vacations`, including the
@@ -133,8 +137,9 @@ heat the warm-up needs. A day-ahead battery replay of the eight local days (`--r
 only through the forecast): grid import 120.9 to 121.9 kWh, charge 21.4 to 26.3 kWh, discharge 16.8 to 20.8 kWh,
 meter cost 26.85 to 26.28 EUR (-2.1 %). A sanity check, not a gate: the live planner replans every slot.
 
-**Not done.** (1) The warm-up's heat is under-forecast; the climate plan's predicted electricity per slot would be
-the source, and it is not exported. (2) The profile is refreshed once per local day: a vacation set mid-day plans on the fallback or
+**Not done.** (1) The warm-up's heat is under-forecast; the climate plan's predicted electricity per slot is now
+read with `planning.heat_pump_plan` on ([hp-consumption-forecast](hp-consumption-forecast.md)), not checked on a
+warm-up yet. (2) The profile is refreshed once per local day: a vacation set mid-day plans on the fallback or
 the older records until the next tick (at most a minute) and on the day's history until midnight.
 
 ## History leaves the vacation days (2026-12-03)
@@ -230,7 +235,7 @@ nearly identical.
 
 ## Status
 
-**stale** (2026-12-03: the vacation load profile is added, LF-0 outside a vacation window is unchanged and not recalibrated; 2026-11-03; 2026-11-18: the climate optimizer took over space heating, so the heat-pump load shape changes and the 28-day window mixes the legacy and the optimizer's regime until 2026-12-16, [regime log](regime-log.md); recheck the evening and morning slots then): the battery is commissioned, so the forecast now learns from reconstructed gross load
+**stale** ((deploy date goes here): the climate-plan input is built, on by default, LF-0 itself unchanged; 2026-12-03: the vacation load profile is added, LF-0 outside a vacation window is unchanged and not recalibrated; 2026-11-03; 2026-11-18: the climate optimizer took over space heating, so the heat-pump load shape changes and the 28-day window mixes the legacy and the optimizer's regime until 2026-12-16, [regime log](regime-log.md); recheck the evening and morning slots then): the battery is commissioned, so the forecast now learns from reconstructed gross load
 (grid − charge + discharge after `battery.commissioned_at`, the grid counter alone before). The battery is live
 since 2026-11-03 23:45 (regime log), so the reconstruction now carries real charge and discharge; the load
 shape is unchanged. Recalibrate once the [data-pipeline](data-pipeline.md) reconstruction passes its

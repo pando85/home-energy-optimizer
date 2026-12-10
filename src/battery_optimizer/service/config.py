@@ -301,6 +301,19 @@ class VacationLoadSettings:
 
 
 @dataclass(frozen=True)
+class HeatPumpPlanSettings:
+    """``planning.heat_pump_plan``: the climate plan's space-heating electricity in the load
+    forecast (:mod:`.hp_plan_load`, C6 of docs/components/hp-consumption-forecast.md)."""
+
+    #: On (the default): the climate plan's slots read it while the climate mode is live, else plain
+    #: LF-0.  Off: the forecast is plain LF-0, as before, and the plan hash is unchanged.
+    enabled: bool = True
+    #: The heat pump's space-heating electricity counter (kWh, HeishaMon basis: the basis of the
+    #: plan's ``plan_elec_slot``), taken off the trailing history before LF-0.
+    heat_energy_entity: str = "sensor.aquarea_heat_energy_consumed"
+
+
+@dataclass(frozen=True)
 class PlanningSettings:
     soc_source: str = "simulated"
     interval_seconds: int = 900
@@ -335,6 +348,7 @@ class PlanningSettings:
     thermal: ThermalSettings = field(default_factory=ThermalSettings)
     #: Empty-house load profile while the owner is away (a planning input only inside a window).
     vacation_load: VacationLoadSettings = field(default_factory=VacationLoadSettings)
+    heat_pump_plan: HeatPumpPlanSettings = field(default_factory=HeatPumpPlanSettings)
 
 
 @dataclass(frozen=True)
@@ -1001,6 +1015,9 @@ class ServiceConfig:
         public.pop("full_charge", None)  # a committed plan carries its spec in its own inputs
         public.pop("battery_health", None)  # read-only telemetry never changes a plan
         public["planning"].pop("thermal", None)  # nor does the thermal shadow (observability only)
+        if not self.planning.heat_pump_plan.enabled:
+            # Off, the forecast is plain LF-0: keep the hash from before the switch existed.
+            public["planning"].pop("heat_pump_plan", None)
         if not self.planning.high_soc_cost_eur_per_kwh_h:
             # An inactive dwell cost leaves every plan alone: keep the hash from before it existed.
             public["planning"].pop("high_soc_threshold_frac", None)
@@ -2225,6 +2242,25 @@ _VACATION_LOAD_KEYS = (
 )
 
 
+_HEAT_PUMP_PLAN_KEYS = ("enabled", "heat_energy_entity")
+
+
+def _parse_heat_pump_plan(raw: Mapping[str, Any]) -> HeatPumpPlanSettings:
+    """Validate ``planning.heat_pump_plan:`` (the climate plan in the load forecast)."""
+    name = "planning.heat_pump_plan"
+    unknown = sorted(set(raw) - set(_HEAT_PUMP_PLAN_KEYS))
+    if unknown:
+        raise ValueError(f"service config: {name} has unknown key(s) {unknown}")
+    d = HeatPumpPlanSettings()
+    entity = raw.get("heat_energy_entity", d.heat_energy_entity)
+    if not isinstance(entity, str) or not entity.startswith("sensor."):
+        raise ValueError(f"service config: {name}.heat_energy_entity must be a sensor entity id")
+    return HeatPumpPlanSettings(
+        enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
+        heat_energy_entity=entity,
+    )
+
+
 def _parse_vacation_load(raw: Mapping[str, Any]) -> VacationLoadSettings:
     """Validate ``planning.vacation_load:`` (the empty-house load profile of a vacation)."""
     name = "planning.vacation_load"
@@ -2538,6 +2574,7 @@ def load_service_config(
             replan.get("min_interval_s", 120), "replan.min_interval_s", allow_zero=True
         ),
         vacation_load=_parse_vacation_load(_section(pl_raw, "vacation_load")),
+        heat_pump_plan=_parse_heat_pump_plan(_section(pl_raw, "heat_pump_plan")),
     )
     if planning.solve_timeout_s >= planning.solve_lead_s:
         raise ValueError(

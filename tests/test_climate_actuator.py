@@ -841,6 +841,32 @@ def test_the_safe_state_already_in_force_writes_nothing_but_beats():
     assert ha.writes() == [] and len(ha.heartbeats()) == 1
 
 
+def test_the_heat_pump_follows_the_plan_only_after_a_live_tick_applied_it():
+    clock = FakeClock(NOW)
+    store = world(clock, mode="DHW", water=26)
+    actuator, _, _ = make(clock, store)
+    assert actuator.not_following(clock.now()) == "actuator_stale"  # no tick yet
+    tick(actuator, ctx(clock, make_plan(heating=1, water=29)))
+    assert actuator.not_following(clock.now()) is None
+    clock.advance(301)
+    assert actuator.not_following(clock.now()) == "actuator_stale"
+    dry, _, _ = make(clock, world(clock, mode="DHW", water=26), mode="dry_run")
+    tick(dry, ctx(clock, make_plan(heating=1, water=29)))
+    assert dry.not_following(clock.now()) == "actuator_not_live"
+
+
+def test_a_fallback_or_a_failed_write_is_not_following_the_plan():
+    clock = FakeClock(NOW)
+    store = world(clock, mode="Heat+DHW", since=LONG_AGO, water=26)
+    actuator, _, _ = make(clock, store)
+    tick(actuator, ctx(clock, plan=None))
+    assert actuator.not_following(clock.now()) == "actuator_fallback"
+    store = world(clock, mode="Heat+DHW", since=timedelta(hours=2), water=30)
+    actuator, _, _ = make(clock, store, silent={ENTS.heat_mode})
+    tick(actuator, ctx(clock, make_plan(heating=0)))
+    assert actuator.not_following(clock.now()) == "actuator_write_failed"
+
+
 def test_a_failed_plan_write_falls_back_to_the_safe_state_for_that_tick():
     clock = FakeClock(NOW)
     store = world(clock, mode="Heat+DHW", since=timedelta(hours=2), water=30)

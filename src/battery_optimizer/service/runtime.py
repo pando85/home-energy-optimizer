@@ -142,6 +142,7 @@ from .full_charge import (
 from .ha_client import HACommandError, HARestClient, HAWebSocketClient, WSTransport
 from .ha_guard import actuation_allowlist
 from .history import ForecastUnavailableError, LoadForecast, LoadHistory, forecast_load
+from .hp_plan_load import HeatPumpPlan, apply_heat_pump_plan, plan_from_record, residual_history
 from .metrics import ServiceMetrics
 from .observer import SlotMeasurements, SlotObserver, normalise_value
 from .plan_tracker import (
@@ -1278,6 +1279,8 @@ class ShadowService:
                 load_kwh=forecast.load_kwh,
                 meta={**forecast.meta, "vacation_history": history_info},
             )
+        if self.config.planning.heat_pump_plan.enabled:
+            forecast = self._heat_pump_plan_forecast(forecast, history, starts, now)
         window = self.vacation_load_window(now)
         if window is None:
             return forecast
@@ -1287,6 +1290,86 @@ class ShadowService:
             self.vacation_profile,
             self.config.planning.vacation_load,
             tz=self._tz,
+        )
+
+    def heat_pump_plan(self, now: datetime) -> tuple[HeatPumpPlan | None, str | None]:
+        """The climate plan's space-heating electricity per slot, only while the heat pump follows
+        it: this process's own unexpired ``planned`` plan, the owner's mode in effect ``live``
+        (``climate_actuation.mode: live``) and the actuator applying it
+        (:meth:`.ClimateActuator.not_following`: no fallback, safe state, hold or failed write).
+        Else ``(None, why)``."""
+        job = self.climate
+        if job is None:
+            return None, "climate_shadow_disabled"
+        if self.climate_mode().effective != "live":
+            return None, "climate_not_live"
+        not_following = self.climate_not_following(now)
+        if not_following is not None:
+            return None, not_following
+        plan, elec = job.plan, job.plan_elec
+        if plan is None:
+            return None, "no_plan"
+        if not job.plan_own:
+            return None, "plan_not_from_this_process"
+        if plan_export.is_expired(plan, now):
+            return None, "plan_expired"
+        if plan.get("status") != "planned":
+            return None, "plan_not_planned"
+        if elec is None or elec[0] != plan["plan_id"]:
+            return None, "no_plan_electricity"
+        slots = plan["slots"]
+        return plan_from_record(
+            plan["plan_id"],
+            datetime.fromisoformat(slots["start"]),
+            timedelta(minutes=int(slots["step_minutes"])),
+            elec[1],
+            datetime.fromisoformat(plan["valid_until"]),
+        ), None
+
+    def climate_not_following(self, now: datetime) -> str | None:
+        """Why the heat pump is not following the climate plan now (``None``: it is); see
+        :meth:`.ClimateActuator.not_following`."""
+        if self.climate_actuator is None:
+            return "climate_not_live"
+        return self.climate_actuator.not_following(now)
+
+    def _heat_pump_plan_forecast(
+        self,
+        forecast: LoadForecast,
+        history: LoadHistory,
+        starts: Sequence[datetime],
+        now: datetime,
+    ) -> LoadForecast:
+        """*forecast* with the slots the climate plan covers read as LF-0 of the history less the
+        measured space heating plus the planned space heating (:mod:`.hp_plan_load`); plain LF-0
+        (and the reason) where there is no usable plan or heat-pump history."""
+        plan, reason = self.heat_pump_plan(now)
+        residual: LoadForecast | None = None
+        usable: int | None = None
+        if plan is not None:
+            res_history = residual_history(history)
+            if res_history is None:
+                reason = "no_heat_pump_history"
+            else:
+                usable = res_history.usable_slots
+                try:
+                    residual = forecast_load(
+                        res_history,
+                        starts,
+                        tz=self._tz,
+                        window_days=self.config.planning.forecast_window_days,
+                        interval_seconds=self._interval,
+                        forecaster=self.config.planning.load_forecaster,
+                    )
+                except (ForecastUnavailableError, ValueError) as exc:
+                    reason = "residual_forecast_unavailable"
+                    log.warning("heat-pump plan load: residual forecast unavailable: %s", exc)
+        return apply_heat_pump_plan(
+            forecast,
+            residual,
+            plan if residual is not None else None,
+            reason=reason,
+            usable_slots=usable,
         )
 
     def forecast_history(self) -> tuple[LoadHistory, dict[str, Any] | None]:
@@ -1403,6 +1486,15 @@ class ShadowService:
                 {"profile": None if profile is None else profile.summary()},
             )
         return changed
+
+    def heat_pump_plan_view(self) -> dict[str, Any] | None:
+        """The latest plan's ``forecast_meta.heat_pump_plan`` record (``{}`` before the first
+        plan), ``None`` with ``planning.heat_pump_plan`` off."""
+        if not self.config.planning.heat_pump_plan.enabled:
+            return None
+        plan = self.plans[-1] if self.plans else None
+        meta = (plan.snapshot.forecast_meta if plan else None) or {}
+        return dict(meta.get("heat_pump_plan") or {})
 
     def vacation_load_view(self) -> dict[str, Any] | None:
         """The latest plan's ``vacation_load`` record (what the forecast of that plan did), plus the
@@ -3107,6 +3199,7 @@ class ShadowService:
             "slot_plans": self._current_slot_plans(now),
             "worker_busy": 1.0 if self._worker_busy else 0.0,
             "vacation_load": self.vacation_load_view(),
+            "heat_pump_plan_load": self.heat_pump_plan_view(),
             "history_usable_slots": self.history.usable_slots if self.history else None,
             "history_age_s": (now - self.history.fetched_at).total_seconds()
             if self.history
@@ -3170,6 +3263,7 @@ class ShadowService:
             else {"error": self.price_error},
             "history": self.history.summary() if self.history else {"error": self.history_error},
             "vacation_load": self.vacation_load_view(),
+            "heat_pump_plan_load": self.heat_pump_plan_view(),
             "forecast_error": self.forecast_error,
             "solver": {
                 "worker_busy": self._worker_busy,
