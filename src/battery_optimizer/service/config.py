@@ -1248,7 +1248,14 @@ _CLIMATE_SHADOW_KEYS = (
     "heat_pump_telemetry",
     "refit_guard",
 )
-_REFIT_GUARD_KEYS = ("enabled", "max_change", "max_prior_deviation")
+_REFIT_GUARD_KEYS = (
+    "enabled",
+    "max_change",
+    "max_prior_deviation",
+    "holdout_days",
+    "min_holdout_gain",
+    "min_holdout_origins",
+)
 _TELEMETRY_KEYS = ("enabled", "max_age_minutes", "entities")
 _VACATION_KEYS = (
     "dhw_switch",
@@ -1316,10 +1323,21 @@ def _parse_refit_guard(raw: Mapping[str, Any]) -> RefitGuard:
             f"service config: {name}.max_change must be at most 5 and "
             "max_prior_deviation at most 10"
         )
+    holdout = _int(raw.get("holdout_days", d.holdout_days), f"{name}.holdout_days", minimum=0)
+    gain = _positive(raw.get("min_holdout_gain", d.min_holdout_gain), f"{name}.min_holdout_gain")
+    if holdout > 14 or gain >= 1.0:
+        raise ValueError(
+            f"service config: {name}.holdout_days must be at most 14 and min_holdout_gain below 1"
+        )
     return RefitGuard(
         enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
         max_change=change,
         max_prior_deviation=deviation,
+        holdout_days=holdout,
+        min_holdout_gain=gain,
+        min_holdout_origins=_int(
+            raw.get("min_holdout_origins", d.min_holdout_origins), f"{name}.min_holdout_origins"
+        ),
     )
 
 

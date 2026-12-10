@@ -531,11 +531,18 @@ climate_shadow:
   # 2026-12-03 "refit guard"): a candidate more than max_change (a fraction) from the last accepted
   # refit, or more than max_prior_deviation from the season prior, is rejected: the last parameters
   # stay, the rejection is recorded (climate_refit_rejections, /status refit_rejected) and the
-  # candidate is retried once a day.
+  # candidate is retried once a day.  Held-out check (ADR-0010 amendment 2026-12-10): a candidate
+  # outside the bounds is still accepted when a refit without the last holdout_days valid window
+  # days (0: no check) predicts those days at least min_holdout_gain better than the kept
+  # parameters (pooled open-loop 6/12/24 h air RMSE from at least min_holdout_origins hourly
+  # origins); recorded as guard_holdout in the model record.  Rollback: holdout_days: 0.
   refit_guard:
     enabled: true
     max_change: 0.5
     max_prior_deviation: 1.0
+    holdout_days: 7
+    min_holdout_gain: 0.2
+    min_holdout_origins: 48
   # Freshness of the heat pump's telemetry (climate/hp_telemetry.py): where the newest HA
   # last_updated of these entities (Prometheus hass_last_updated_time_seconds) is older than
   # max_age_minutes (15 to 360) at a slot's end, every heat-pump input of the decision is unknown in

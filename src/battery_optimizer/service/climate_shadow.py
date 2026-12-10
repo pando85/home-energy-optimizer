@@ -34,7 +34,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -731,7 +731,7 @@ class ClimateShadowJob:
         if self.model is not None and rejected is not None and rejected["day"] == today.isoformat():
             return  # today's candidate was rejected; the data does not change before tomorrow
         model = shadow.refit(self.prior, d, self.cfg, today, skip_days=skip)
-        if model["refitted"] and not self._plausible(model, today, now):
+        if model["refitted"] and not self._plausible(model, d, today, now, skip):
             if self.model is not None:
                 return
             # no model yet: the prior stands in rather than an implausible fit
@@ -756,10 +756,13 @@ class ClimateShadowJob:
                 result="refitted" if model["refitted"] else "prior_kept"
             ).inc()
 
-    def _plausible(self, model: dict[str, Any], today: date, now: datetime) -> bool:
+    def _plausible(
+        self, model: dict[str, Any], d, today: date, now: datetime, skip: Collection[date]
+    ) -> bool:
         """Whether the refit candidate *model* passes the plausibility bounds
-        (:mod:`battery_optimizer.climate.refit_guard`); a rejection is logged once per day,
-        counted, recorded in ``climate_refit_rejections`` and shown in ``/status``."""
+        (:mod:`battery_optimizer.climate.refit_guard`), or, outside them, the held-out check on
+        *d* (``guard_holdout`` in the model record); a rejection is logged once per day, counted,
+        recorded in ``climate_refit_rejections`` and shown in ``/status``."""
         last = None if self.model is None else self.model.get("params")
         reasons = refit_guard.check(
             self.settings.refit_guard,
@@ -770,11 +773,38 @@ class ClimateShadowJob:
         )
         if not reasons:
             return True
+        guard = self.settings.refit_guard
+        holdout = None
+        if guard.holdout_days > 0:
+            holdout = shadow.holdout_check(
+                self.prior,
+                d,
+                self.cfg,
+                today,
+                last if last is not None else self.prior.prior.params,
+                holdout_days=guard.holdout_days,
+                skip_days=skip,
+            )
+            if refit_guard.holdout_passes(guard, holdout):
+                model["guard_holdout"] = {"reasons": reasons, **holdout}
+                log.info(
+                    "climate shadow refit outside the bounds accepted by the held-out check "
+                    "(%s to %s: RMSE %.3f K against %.3f K kept): %s",
+                    holdout["first"],
+                    holdout["last"],
+                    holdout["rmse_k"],
+                    holdout["kept_rmse_k"],
+                    "; ".join(reasons),
+                )
+                if self.metrics is not None:
+                    self.metrics.climate_refits.labels(result="holdout_accepted").inc()
+                return True
         self.refit_rejected = {
             "day": today.isoformat(),
             "reasons": reasons,
             "candidate": {n: model["params"][n] for n in model["reestimated"]},
             "window": model["window"],
+            "holdout": holdout,
         }
         log.warning(
             "climate shadow refit rejected, the last parameters stay: %s", "; ".join(reasons)
@@ -791,6 +821,7 @@ class ClimateShadowJob:
                 "candidate": self.refit_rejected["candidate"],
                 "kept_model_hash": None if self.model is None else self.model.get("model_hash"),
                 "window": model["window"],
+                "holdout": holdout,
             },
         )
         if self.metrics is not None:
