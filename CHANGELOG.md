@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.24.0](https://github.com/pando85/home-energy-optimizer/tree/v0.24.0) - 2026-12-10
+
+### Added
+
+- battery: Forecast the heat pump from the climate plan ([605f6f2](https://github.com/pando85/home-energy-optimizer/commit/605f6f240016e607e016d94568f7ebcf4710f4fd))
+
+### Fixed
+
+- climate: Accept a rejected refit that predicts held-out days better ([91c2442](https://github.com/pando85/home-energy-optimizer/commit/91c2442cde4596613df5bbd2bbee48f3de407a0e))
+- climate: Fill unknown live outdoor slots from the forecast archive ([d8bec12](https://github.com/pando85/home-energy-optimizer/commit/d8bec12a98af11722ac76da912a301b1ae83a72d))
+
+### Documentation
+
+- components: Record the 0.23.1 deploy date in the regime log ([e1118aa](https://github.com/pando85/home-energy-optimizer/commit/e1118aad29f984450dd599c8cc4f810c8dae960d))
+- components: Record the bridge firmware write-path outage and its recovery ([65b397d](https://github.com/pando85/home-energy-optimizer/commit/65b397d9b70c2bc025ecfdc4fb62902b5e25d135))
+
+### Chore
+
+- deps: Update github-actions ([41d9462](https://github.com/pando85/home-energy-optimizer/commit/41d946227feedcaa1258e44a2a074d4b86255642))
+- deps: Update uv to v0.13.12 ([36c08f8](https://github.com/pando85/home-energy-optimizer/commit/36c08f88185f072275a59bcbb7386354bbb7c76d))
+
 ## [v0.23.1](https://github.com/pando85/home-energy-optimizer/tree/v0.23.1) - 2026-12-03
 
 ### Added
