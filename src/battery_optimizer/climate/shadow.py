@@ -583,6 +583,101 @@ def refit(
     }
 
 
+#: Horizons (hours) of the refit guard's held-out check: the open-loop errors of all of them are
+#: pooled into one RMSE.
+HOLDOUT_HORIZONS_HOURS = (6, 12, 24)
+
+
+def open_loop_rmse(
+    sp: ShadowPrior,
+    d: ClimateData,
+    params: Mapping[str, float],
+    slots: np.ndarray,
+    *,
+    w: np.ndarray,
+    diurnal: np.ndarray,
+    horizons: Sequence[int] = HOLDOUT_HORIZONS_HOURS,
+    step: int = 4,
+) -> tuple[float, int]:
+    """``(rmse, origins)``: the pooled open-loop air error of *params* at *horizons* from every
+    *step*-th slot of *slots* whose observer is ``WARMUP_SLOTS`` old, driven by the measured heat
+    (DHW slots 0) and :func:`outdoor_series`, like the gate; ``nan`` without an origin."""
+    model = sp.prior.model(dict(params))
+    xs_all, ages = model.observe(w, d.t_air)
+    t_out = outdoor_series(d)
+    h = 4 * max(horizons)
+    sq: list[float] = []
+    origins = 0
+    for t0 in np.flatnonzero(slots)[::step]:
+        hi = min(int(t0) + h, d.n)
+        if ages[t0] < WARMUP_SLOTS or not np.isfinite(xs_all[t0]).all():
+            continue
+        ex = Exogenous(
+            t_out=t_out[t0:hi],
+            solar=d.solar[t0:hi],
+            diurnal=diurnal[t0:hi],
+            local_hour=d.local_hour[t0:hi].astype(np.int64),
+            setpoints=np.zeros((len(model.rooms), hi - t0)),
+        )
+        q = np.where(d.dhw[t0:hi], 0.0, d.q_heat_kw[t0:hi])
+        xs, run = mpc_replay.heat_driven(model, xs_all[t0], ex, q)
+        if xs is None:
+            continue
+        errs = [
+            float(xs[4 * hh, 0] - d.t_air[t0 + 4 * hh - 1])
+            for hh in horizons
+            if 4 * hh - 1 < run and np.isfinite(d.t_air[t0 + 4 * hh - 1])
+        ]
+        if errs:
+            origins += 1
+            sq.extend(e * e for e in errs)
+    return (math.sqrt(sum(sq) / len(sq)) if sq else math.nan), origins
+
+
+def holdout_check(
+    sp: ShadowPrior,
+    d: ClimateData,
+    cfg: MpcConfig,
+    today: date,
+    kept: Mapping[str, float],
+    *,
+    holdout_days: int,
+    skip_days: Collection[date] = (),
+) -> dict[str, Any]:
+    """The refit guard's held-out check (ADR-0010 amendment 2026-12-10): the last *holdout_days*
+    valid days of the refit window at *today* are left out, the window's rest is refitted, and that
+    fit and the *kept* parameters are scored on the held-out days (:func:`open_loop_rmse`).  A
+    candidate that only moves along the flat ``ua``/``q0`` valley predicts unseen days no better
+    than *kept*; one that tracks a real change does.  ``gain`` is ``1 - rmse / kept_rmse``."""
+    hour_frac, weekend = b2d.slot_calendar(d)
+    diurnal = b2d.diurnal_matrix(hour_frac, weekend, cfg.model.diurnal_harmonics)
+    w = observer_inputs(d, diurnal)
+    window, _ = refit_window(d, cfg, today, skip_days)
+    held = np.flatnonzero(window)[-holdout_days:]
+    out: dict[str, Any] = {"days": int(held.size)}
+    if held.size == 0:
+        return out
+    labels = [d.days[j][0] for j in held]
+    out |= {"first": labels[0].isoformat(), "last": labels[-1].isoformat()}
+    fitted = refit(sp, d, cfg, today, w=w, skip_days=set(skip_days) | set(labels))
+    if not fitted["refitted"]:
+        return out
+    mask = np.zeros(len(d.days), dtype=bool)
+    mask[held] = True
+    slots = d.day_mask(mask)
+    rmse, origins = open_loop_rmse(sp, d, fitted["params"], slots, w=w, diurnal=diurnal)
+    kept_rmse, _ = open_loop_rmse(sp, d, kept, slots, w=w, diurnal=diurnal)
+    out |= {
+        "params": {n: fitted["params"][n] for n in fitted["reestimated"]},
+        "origins": origins,
+        "rmse_k": round(rmse, 4),
+        "kept_rmse_k": round(kept_rmse, 4),
+    }
+    if math.isfinite(rmse) and math.isfinite(kept_rmse) and kept_rmse > 0:
+        out["gain"] = round(1.0 - rmse / kept_rmse, 4)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Inputs read from Home Assistant and the forecast archive
 # ---------------------------------------------------------------------------

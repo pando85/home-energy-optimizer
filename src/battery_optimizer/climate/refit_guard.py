@@ -12,6 +12,15 @@ Two checks per re-estimated parameter, both on the candidate against reference v
   of ``max(|last|, 0.5 |prior|)`` (the floor keeps a parameter near zero from making any change
   look large).
 * **Distance from the prior**: at most ``max_prior_deviation`` of ``|prior|``.
+
+The bounds have no way out on their own: after the first vacation the plant ran colder than any
+window the kept parameters had seen and every candidate failed them for a week while the 24 h
+prediction stayed 1.2 K warm.  With ``holdout_days`` the job then runs a **held-out check**
+(:func:`battery_optimizer.climate.shadow.holdout_check`, ADR-0010 amendment 2026-12-10): the last
+``holdout_days`` valid window days are refitted without, and a rejected candidate is accepted when
+that fit predicts them at least ``min_holdout_gain`` better than the kept parameters (pooled
+open-loop RMSE, at least ``min_holdout_origins`` origins).  A move along the flat valley does not
+predict unseen days better; a real change of the plant does.
 """
 
 from __future__ import annotations
@@ -19,7 +28,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-__all__ = ["RefitGuard", "check"]
+__all__ = ["RefitGuard", "check", "holdout_passes"]
 
 
 @dataclass(frozen=True)
@@ -31,6 +40,12 @@ class RefitGuard:
     max_change: float = 0.5
     #: Largest distance from the season prior, as a fraction of the prior's magnitude.
     max_prior_deviation: float = 1.0
+    #: Days of the held-out check of a rejected candidate (0: none, the rejection stands).
+    holdout_days: int = 7
+    #: Smallest relative RMSE gain over the kept parameters on the held-out days.
+    min_holdout_gain: float = 0.2
+    #: Fewest scored origins on the held-out days for the check to count.
+    min_holdout_origins: int = 48
 
 
 def check(
@@ -63,3 +78,11 @@ def check(
                 f"(limit {guard.max_prior_deviation:.0%})"
             )
     return reasons
+
+
+def holdout_passes(guard: RefitGuard, result: Mapping[str, object]) -> bool:
+    """Whether the held-out check *result* (:func:`.shadow.holdout_check`) overrides the bounds."""
+    gain, origins = result.get("gain"), result.get("origins")
+    if not isinstance(gain, float | int) or not isinstance(origins, int):
+        return False
+    return origins >= guard.min_holdout_origins and gain >= guard.min_holdout_gain

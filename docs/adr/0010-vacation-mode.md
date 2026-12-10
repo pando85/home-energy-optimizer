@@ -704,3 +704,37 @@ is unchanged; the battery side still reads the owner's window and its own histor
 absences the under-forecast fell from 5.3, 5.1 and 2.8 kWh a day to 3.7, 2.9 and 0.2; on the first vacation's one
 day with data (0.67 day) from 7.3 to 6.2 kWh over its slots. One or two extra settling days did not help,
 so the default is 0 ([battery-load-forecast](../components/battery-load-forecast.md#history-leaves-the-vacation-days-2026-12-03)).
+
+## Amendment 2026-12-10 (held-out check)
+
+**What was asked.** The refit guard of 2026-12-03 rejected every candidate from 2026-12-04 on (`ua` 0.19 to 0.21,
+`q0` 1.5 to 1.75 against the kept 0.074 and 0.378) while the scored 24 h prediction ran +1.2 K warm. The
+amendment said to read such a run at the next follow-up; the owner asked for a fix instead (2026-12-10). Checked
+offline on the live window 2026-10-25 to 2026-12-10 (prior `2311c010392f`, heat-driven open-loop prediction with
+the measured heat and outdoor, the gate's basis, origins every hour whose observer is 96 slots old):
+
+1. **The kept parameters are wrong for the plant since the vacation.** On 12-04 to 12-09 their bias and RMSE are
+   +0.34/0.42 K at 6 h, +0.65/0.70 K at 12 h, +1.23/1.25 K at 24 h; the 12-10 candidate's are -0.02/0.30,
+   -0.03/0.35 and -0.08/0.28. On 11-10 to 11-24, before the vacation, the candidate is no worse at 24 h
+   (-0.08/0.35 against +0.08/0.41).
+2. **Out of sample.** A refit without 12-04 to 12-09 (13 days, `ua` 0.129, `q0` 0.914, the valley candidate of
+   12-03) predicts those days at +0.63/0.67 K at 24 h, half the kept parameters' error.
+3. **The outdoor series is not the cause.** With the archived forecast (plus its November offset to the sensor)
+   as the outdoor input, the kept parameters still run +1.11 K at 24 h on 12-04 to 12-09.
+
+**Decision.** A candidate the bounds reject gets a **held-out check** (`climate_shadow.refit_guard.holdout_days`,
+`min_holdout_gain`, `min_holdout_origins`; 7, 0.2 and 48 in `config/service.yaml`, off at 0;
+`shadow.holdout_check`): the last `holdout_days` valid days of the refit window (vacation days stay out) are
+left out, the rest is refitted, and that fit and the kept parameters (the prior while there is no refit) predict
+the held-out days from every hourly origin, the 6, 12 and 24 h errors pooled into one RMSE. If the fit is at
+least `min_holdout_gain` better on at least `min_holdout_origins` origins, the full-window candidate is accepted:
+its record carries `guard_holdout` (the bounds' reasons and the check), the counter counts
+`result="holdout_accepted"` as well as `refitted`, and the bounds then measure from it. Otherwise the rejection
+stands and its record carries the check (`holdout`). A move along the flat valley predicts unseen days no better
+than the kept parameters; a real change of the plant does.
+
+**Replay** (7 days, 0.2, 48; the kept parameters as above): 12-03 gain -0.18 (91 origins: the valley
+candidate of the 12-03 amendment stays rejected), 12-04 -0.19, 12-06 +0.09 (rejected), 12-08 +0.47 (105 origins,
+accepted), 12-10 +0.33 (130 origins). With 5 days 12-06 would have passed (+0.45); with 10 days no day would
+(the held-out days then reach back before the vacation). The check costs one more refit and two observer runs,
+on rejected days only (at most once a day). Rollback: `holdout_days: 0`.

@@ -406,7 +406,7 @@ ID, price, timestamp or household reading is a label.
 | `climate_shadow_solves_total` | counter | `status` (`optimal`, `gap`, `time_limit`, `infeasible`, `error`) |
 | `climate_shadow_solve_duration_seconds` | histogram (one MILP solve) | — |
 | `climate_shadow_scores_total` | counter | `result` (`scored`, `expired`, `failed`) |
-| `climate_shadow_refits_total` | counter | `result` (`refitted`, `prior_kept`, `rejected` by the [refit guard](adr/0010-vacation-mode.md#amendment-2026-12-03-refit-guard): the last parameters stay) |
+| `climate_shadow_refits_total` | counter | `result` (`refitted`, `prior_kept`, `rejected` by the [refit guard](adr/0010-vacation-mode.md#amendment-2026-12-03-refit-guard): the last parameters stay; `holdout_accepted`: outside the bounds but accepted by the [held-out check](adr/0010-vacation-mode.md#amendment-2026-12-10-held-out-check), also counted as `refitted`) |
 | `climate_shadow_up`, `climate_shadow_scoring_queue` | gauge | — |
 | `climate_shadow_last_run_timestamp_seconds`, `climate_shadow_last_refit_timestamp_seconds` | gauge | — |
 | `climate_shadow_regime` | gauge 0/1 (the regime at the last run) | `regime` (`legacy`, `comfort`, `comfort_off`, `unknown`) |
@@ -713,8 +713,8 @@ readiness or the battery planner.
 | `climate_decisions` | run | `t0`, local day and hour, `midnight`, `regime` and the raw helper state, `prior_id`, `model_hash` and parameters, MPC config hash; `inputs` (weather source, forecast time and its offset from the last reading, horizon outdoor temperature, DHW source and slots, run in progress, setpoints per room and slot, `heat_pump_telemetry`: `age_s` at `t0`, `max_age_s`, `stale`, `stale_slots` of the last 48 h); `origin` (`x0`, observer age `age_slots`, `warm_start`); `planning_model` (which thermal model planned, ADR-0011); `plan` (status, every solve's status, time and gap, re-linearisation iterates, per slot on/off, water offset and target, open valve share, predicted room temperatures and electricity, the comfort deficit); `status` (`planned`, `plan_failed`, `no_state`, `no_inputs`, `error`) |
 | `climate_scores` | scored origin | `room_mean` per horizon (the gate): `heat`, `heat_plan_weather`, `persistence` errors in K of the comfort-room mean `t_air`; `design_rooms` (diagnostic: the four thermostat rooms with their prior-season offsets); `accuracy` (the B1 replay's open-loop block: `air`, `hall`, `air_q`, persistence, and `day` for midnight origins); the action used, regime, `prior_id`, `mpc_config_sha256` and a plan summary (status, solve time, heating and top-offset slots, midnight planned electricity) |
 | `climate_days` | completed local day with a decision | coverage of the gate rooms, heat-pump energy and outdoor series, space-heating slots, `valid_heating_day`, the regimes recorded that day |
-| `climate_models` | weekly refit | valid-from day, prior id, parameters, whether the window refitted, window days, model hash, config hashes |
-| `climate_refit_rejections` | candidate rejected by the refit guard (at most once a day) | day, the reasons, the candidate `ua`/`q0`, the window, the hash of the model that stays |
+| `climate_models` | weekly refit | valid-from day, prior id, parameters, whether the window refitted, window days, model hash, config hashes; `guard_holdout` when the held-out check accepted a candidate outside the bounds (the bounds' reasons and the check's result) |
+| `climate_refit_rejections` | candidate rejected by the refit guard (at most once a day) | day, the reasons, the candidate `ua`/`q0`, the window, the hash of the model that stays, the held-out check (`holdout`: days, fit `ua`/`q0`, origins, RMSE of the fit and of the kept parameters, gain; `null` without the check) |
 
 Every row carries `schema_version`, `code_version` and `written_at`. Energy figures are internal values of
 the private store; no metric exposes one.
