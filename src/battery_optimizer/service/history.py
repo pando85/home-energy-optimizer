@@ -95,6 +95,9 @@ class LoadHistory:
     mean_price_eur_per_kwh: float | None = None
     price_samples: int = 0
     notes: tuple[str, ...] = ()
+    heat_pump_kwh: np.ndarray | None = None
+    """Measured space-heating electricity per slot (NaN unknown), only with
+    ``planning.heat_pump_plan`` on (:mod:`.hp_plan_load`); ``None`` when not fetched."""
 
     @property
     def usable_slots(self) -> int:
@@ -112,6 +115,11 @@ class LoadHistory:
             "mean_price_eur_per_kwh": self.mean_price_eur_per_kwh,
             "price_samples": self.price_samples,
             "notes": list(self.notes),
+            **(
+                {}
+                if self.heat_pump_kwh is None
+                else {"heat_pump_usable_slots": int(np.isfinite(self.heat_pump_kwh).sum())}
+            ),
         }
 
 
@@ -262,6 +270,7 @@ class PrometheusHistory:
         battery_charge_energy_entity: str | None = None,
         battery_discharge_energy_entity: str | None = None,
         battery_commissioned_at: datetime | None = None,
+        heat_pump_energy_entity: str | None = None,
         interval_seconds: int = 900,
         client_factory: Callable[[], httpx.Client] | None = None,
     ) -> None:
@@ -274,6 +283,7 @@ class PrometheusHistory:
         self._charge = battery_charge_energy_entity
         self._discharge = battery_discharge_energy_entity
         self._commissioned_at = battery_commissioned_at
+        self._heat_pump = heat_pump_energy_entity
         self._interval = interval_seconds
         self._client_factory = client_factory or (
             lambda: httpx.Client(timeout=httpx.Timeout(timeout_s, connect=10.0))
@@ -382,6 +392,7 @@ class PrometheusHistory:
         with self._client_factory() as client:
             grid_starts, gross, basis, notes = self._gross(client, window_start, cutoff)
             mean_price, price_samples = self._mean_price(client, window_start, cutoff)
+            heat_pump = self._heat_pump_kwh(client, window_start, cutoff, notes)
         load = np.array([np.nan if v is None else v for v in gross], dtype=float)
         usable = ~np.isnan(load)
         return LoadHistory(
@@ -396,4 +407,19 @@ class PrometheusHistory:
             mean_price_eur_per_kwh=mean_price,
             price_samples=price_samples,
             notes=tuple(notes),
+            heat_pump_kwh=heat_pump,
         )
+
+    def _heat_pump_kwh(
+        self, client: httpx.Client, start: datetime, end: datetime, notes: list[str]
+    ) -> np.ndarray | None:
+        """The heat pump's space-heating counter per slot (NaN unknown), ``None`` when no entity
+        is configured or the fetch failed (the forecast then stays plain LF-0, noted)."""
+        if not self._heat_pump:
+            return None
+        try:
+            _, values = self._slot_energy(client, self._heat_pump, start, end)
+        except Exception as exc:  # noqa: BLE001 - optional input: the gross history still counts
+            notes.append(f"heat-pump history unavailable: {type(exc).__name__}")
+            return None
+        return np.array([np.nan if v is None else v for v in values], dtype=float)

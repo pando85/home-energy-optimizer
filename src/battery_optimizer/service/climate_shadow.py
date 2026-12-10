@@ -236,6 +236,10 @@ class ClimateShadowJob:
         #: The latest advisory ClimatePlan (contract v1), rebuilt from the newest decision record
         #: at load and replaced by every run.  Always built; whether it is served is the mode's.
         self.plan: dict[str, Any] | None = None
+        #: ``(plan_id, planned space-heating kWh per plan slot)`` of :attr:`plan` (the decision's
+        #: ``plan_elec_slot``, HeishaMon basis), ``None`` when the plan has none: the battery load
+        #: forecast's input (``planning.heat_pump_plan``); a reader checks the ``plan_id``.
+        self.plan_elec: tuple[str, tuple[Any, ...]] | None = None
         #: The plan was solved by this process (a run of :meth:`run_once`), not rebuilt at load.
         self.plan_own = False
         #: The status of the decision record the plan was built from (``planned``, ``no_state``,
@@ -371,6 +375,13 @@ class ClimateShadowJob:
                 ttl_minutes=self.settings.plan_ttl_minutes,
             )
             status = "error"
+        elec = (rec.get("plan") or {}).get("plan_elec_slot")
+        slots = plan.get("slots") or {}
+        self.plan_elec = (
+            (plan["plan_id"], tuple(elec))
+            if plan["status"] == "planned" and isinstance(elec, list) and len(elec) == slots["n"]
+            else None
+        )
         self.plan = plan
         self.plan_status = status
         self.plan_own = own

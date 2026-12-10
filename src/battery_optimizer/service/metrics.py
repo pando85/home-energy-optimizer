@@ -168,6 +168,15 @@ class _RuntimeCollector(Collector):
         vac_load = snap.get("vacation_load")
         if vac_load is not None:
             yield from _vacation_load_families(vac_load)
+        hp_plan = snap.get("heat_pump_plan_load")
+        if hp_plan is not None:
+            yield gauge(
+                "load_forecast_heat_pump_plan_slots",
+                "Slots of the latest plan's load forecast read as LF-0 of the history less the "
+                "measured space heating plus the climate plan's space heating (0: plain LF-0, see "
+                "the plan's forecast_meta.heat_pump_plan.reason)",
+                float(hp_plan.get("slots_covered") or 0),
+            )
         yield gauge(
             "terminal_value_eur_per_kwh",
             "EUR/DC-kWh value of end-of-horizon SOC used by the planner",

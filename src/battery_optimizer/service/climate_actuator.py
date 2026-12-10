@@ -1050,6 +1050,30 @@ class ClimateActuator:
         await self._maybe_record(now, record)
         return record
 
+    def not_following(self, now: datetime) -> str | None:
+        """Why the heat pump is not following the plan right now, ``None`` while it is: a live
+        actuator in control whose last tick (at most three tick intervals and 5 minutes old) applied
+        a plan slot with every write confirmed.  The battery load forecast reads the plan's heating
+        electricity only then (:mod:`.hp_plan_load`)."""
+        if self.mode != "live":
+            return "actuator_not_live"
+        stale = max(3 * self.settings.tick_interval_s, 300.0)
+        if self.last_tick_at is None or (now - self.last_tick_at).total_seconds() > stale:
+            return "actuator_stale"
+        if not self.in_control:
+            return "actuator_not_in_control"
+        if self.vacation_hold is not None:
+            return "actuator_vacation_hold"
+        if self._grace_hold is not None:
+            return "actuator_hold"
+        if self.alert is not None:
+            return "actuator_write_failed"
+        if self.fallback is not None or self.desired is None or self.desired.source == "safe_state":
+            return "actuator_fallback"
+        if self.not_direct_mode:
+            return "actuator_not_direct_mode"
+        return None
+
     def _stand_down(self) -> None:
         """Hand control back without writing (the legacy controller is active)."""
         self.in_control = False

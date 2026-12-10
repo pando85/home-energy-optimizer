@@ -4,26 +4,35 @@
 
 Tells the battery forecaster how much electricity the heat pump will draw and when, so the battery does
 not learn it by lag. Two pieces: **LF-1 `structured`** (built, offline: replays the legacy AppDaemon rule,
-`structured_forecast.py`) and the **HP-plan interface** (C6, specified here, not built). Owner: this
-repository for the consumer side; the plan would be published by the homelab controller
-([heat-pump-controller](heat-pump-controller.md)).
+`structured_forecast.py`) and the **HP-plan interface** (C6, built in process, `service/hp_plan_load.py`,
+behind `planning.heat_pump_plan.enabled`, on by default). Owner: this repository on both sides: the plan is
+the optimizer's own climate plan ([ADR-0009](../adr/0009-live-climate-control.md)), not the homelab's.
 
 ## Interfaces
 
 - **LF-1 in:** prices, as-of outdoor temperature, climate features; **out:** a load forecast through the
   forecaster seam. The service refuses it.
-- **Interface (proposed, one read-only HA entity, no new endpoint):** `sensor.hp_planned_energy`, state =
-  kWh planned for the next 24 h, attributes `schema_version`, `generated_at`, `valid_until`, `plan_id`,
-  `meter_basis` (`ch2_branch` or `heishamon`, they differ by about 1.28), `slots[]` of
-  `{start, kwh, kind: heat|dhw|boost}`, `boost`.
-- **Battery side:** `gross_forecast = LF-0(ch1 - hp_measured) + sum(slots.kwh)`, falling back to plain
-  LF-0 when the entity is stale, missing or past `valid_until`; the basis is recorded in `forecast_meta`.
-  The residual subtraction must use the same meter basis the plan publishes (no double counting).
+- **Interface (built, in process, no HA entity or endpoint):** the climate job keeps the latest decision's
+  `plan.plan_elec_slot` (96 slots, kWh, space heating only: zero in off and hot-water slots, no standby) with
+  its `plan_id`. The HA entity first proposed here is not needed: planner and climate MPC run in one process.
+- **Battery side:** `forecast = max(0, LF-0(gross - hp_heat_measured) + plan_elec_slot)` on every slot the
+  plan covers; the other slots (past 24 h) stay plain LF-0. Used only when the climate actuation is
+  effectively `live`, the climate actuator applied the plan's slot on its last tick (at most 5 minutes old,
+  every write confirmed; no fallback, safe state, vacation hold, restart hold or failed write:
+  `ClimateActuator.not_following`) and the plan is this process's own, `planned` and before `valid_until`
+  (`plan_ttl_minutes`, 90). Otherwise plain LF-0 with a reason (`actuator_write_failed` during a write-path
+  outage like 2026-12-04/05). The vacation profile
+  still replaces the away slots afterwards. Record: `forecast_meta.heat_pump_plan`.
+- **Meter basis: HeishaMon on both sides.** The plan's electricity comes from the COP model fitted on the
+  HeishaMon counters, so the residual subtracts `sensor.aquarea_heat_energy_consumed`
+  (`heat_energy_entity`), not the branch meter (about 1.28 times HeishaMon, and it feeds other appliances):
+  the excess stays in the residual's trailing mean, nothing is counted twice. **Hot water, standby and
+  cooling stay in the residual**: the plan does not model them, and `dhw_control` keeps hot water.
 - **Consumer:** [battery-load-forecast](battery-load-forecast.md).
 
 ## Calibrated on
 
-Nothing for the interface. LF-1 was evaluated on the legacy history only (periods of the
+Interface: no fit, one offline sanity check (below). LF-1 was evaluated on the legacy history only (periods of the
 [load-forecaster plan](../planning/load-forecaster-improvement-plan.md)): it **failed gate G4 twice**; the heating season lost, mostly in the hot-water
 part; only a cooling-season gain of about 10% of the P0 gap was seen. Rule versions
 `climate_control@5af36d49` and `dhw_control@5af36d49`.
@@ -40,16 +49,18 @@ part; only a cooling-season gain of about 10% of the P0 gap was seen. Rule versi
 
 - **LF-1:** the legacy cheapest-hours rule is retired or its version changes. Its replay then describes
   a rule that no longer runs; keep the code for legacy-history evaluation only.
-- **Interface:** the controller's plan format, meter basis or horizon changes; the heat-pump sub-meter
-  changes; boost adds kinds the forecaster does not know.
+- **Interface:** the plan's electricity changes basis or scope (the COP model is refitted on another meter,
+  or the plan starts to include hot water or standby); the HeishaMon heat counter changes (bridge firmware);
+  the climate actuation stops being live for long; boost adds load the plan does not know.
 
 ## Recalibrate by
 
 Decide on evidence, not by building: after 6 to 8 weeks of new-regime data run
 `uv run battery-optimizer decompose-load --features <climate feature set dir> --dataset <dir>`
 ([CLI](../cli.md#decompose-load)) and read the heat-pump row of the price-weighted headroom. Predeclare
-what share of the P0 gap counts as material before looking. Build the interface only above it; then
-acceptance is a paired forecast-eval against LF-0 on a window after the build.
+what share of the P0 gap counts as material before looking. The interface was built before this measurement
+(winter under-forecast of about 20 %, offline check below, owner's model-release policy in AGENTS.md); acceptance
+stays a paired forecast-eval against LF-0 on a window after the switch goes on.
 
 ## KPIs
 
@@ -67,13 +78,32 @@ which is not the branch meter (they differ by about 1.28). Dashboard: `Climate: 
 | Consumer: whole-house load forecast error | `sum(increase(battery_optimizer_load_forecast_abs_error_kwh_total{plan="final"}[1d])) / sum(increase(battery_optimizer_load_forecast_scored_slots_total{plan="final"}[1d]))` (and `plan="day_ahead"`) ([battery-load-forecast](battery-load-forecast.md)) |
 | LF-1 against LF-0 on legacy history (offline) | `uv run battery-optimizer forecast-eval ...` ([CLI](../cli.md#forecast-eval)); headroom of the heat-pump part `uv run battery-optimizer decompose-load --features <dir> --dataset <dir>` |
 
-Not yet measured: the forecast's MAE and bias per slot, its daily energy error, its availability and age
-(`valid_until`, fallback to LF-0), and the error by kind (heat, dhw, boost). They start with the interface; when
-it is built, score them like the battery-load-forecast KPIs (per slot close, against the measured heat-pump
-energy on the plan's `meter_basis`).
+Live: `battery_optimizer_load_forecast_heat_pump_plan_slots` (slots of the latest plan that read the climate
+plan; 0 on fallback) and `forecast_meta.heat_pump_plan` (`source`, `reason`, covered slots, planned and replaced
+kWh); with the switch on, the consumer's load-forecast KPIs score the combined forecast. Not yet measured: the
+plan's electricity error per slot against the measured heat counter.
+
+**Offline check** (2026-12-10, scratch script, data private): LF-0 recomputed per local day as the service does
+(vacation days out), against the same with the plan of record at each slot's final plan, scored on the measured
+gross load. Bias = forecast - actual, per 15-minute slot.
+
+| Window | Forecast | Forecast/actual | Bias kWh | MAE kWh |
+|---|---|---|---|---|
+| 12-03 to 12-09 (619 slots, firmware outage out) | LF-0 | 0.80 | -0.055 | 0.126 |
+| | residual + plan | 1.04 | +0.011 | 0.103 |
+| | same, plan scaled 1.28 | 1.11 | +0.029 | 0.108 |
+| | residual + plan, 6 h lead | 0.92 | -0.022 | 0.118 |
+| 11-19 to 11-24 (575 slots) | LF-0 | 0.79 | -0.050 | 0.107 |
+| | residual + plan | 0.90 | -0.024 | 0.086 |
+| | same, plan scaled 1.28 | 0.93 | -0.016 | 0.085 |
+
+Per day the plan is not always right (12-06: +2.8 kWh over), and the day-ahead plan stays mostly LF-0 (the
+climate plan covers 24 h). No scale factor: 1.28 was worse in December.
 
 ## Status
 
-**planned** (2026-10-30): interface specified, not built. **LF-1 stale since 2026-11-18**: the legacy space-heating
+**provisional** ((deploy date goes here)): the in-process interface is built behind
+`planning.heat_pump_plan.enabled` (on by default); only an offline sanity check, no paired
+forecast-eval against LF-0 yet ([regime log](regime-log.md)). Before: **planned** (2026-10-30). **LF-1 stale since 2026-11-18**: the legacy space-heating
 rule was retired that day ([regime log](regime-log.md)), so its replay describes a rule that no longer runs; the plan
-the HP-plan interface would carry is now the optimizer's own climate plan ([ADR-0009](../adr/0009-live-climate-control.md)); it is parked as a forward-looking forecaster either way.
+the HP-plan interface carries is the optimizer's own climate plan ([ADR-0009](../adr/0009-live-climate-control.md)); LF-1 is parked as a forward-looking forecaster either way.

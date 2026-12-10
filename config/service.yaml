@@ -177,6 +177,16 @@ planning:
     exclude_history: true
     history_settle_days: 0
     history_min_days: 14
+  # The climate plan's space heating in the load forecast (C6, docs/components/hp-consumption-forecast.md).
+  # On: every slot the climate plan covers reads LF-0 of the history less the measured space-heating
+  # electricity (heat_energy_entity, HeishaMon basis, the plan's basis) plus the plan's planned
+  # space-heating electricity; hot water, standby and the rest stay in the LF-0 part.  Only this
+  # process's own unexpired plan while the climate mode is in effect live (climate_actuation.mode:
+  # live); otherwise, and on the slots past the plan, plain LF-0.  forecast_meta.heat_pump_plan says
+  # which.  Rollback: false (plain LF-0 everywhere and the plan hash unchanged).
+  heat_pump_plan:
+    enabled: true
+    heat_energy_entity: sensor.aquarea_heat_energy_consumed
   # Read-only thermal state and derate prediction (docs/planning/thermal-derate-aware-planning.md,
   # docs/service.md "Thermal shadow").  off (default): nothing is read, recorded or exposed, today's
   # service byte for byte.  shadow: reads Omnibattery's Temperature Charge Limit entities and the
