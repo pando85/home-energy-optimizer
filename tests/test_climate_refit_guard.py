@@ -9,7 +9,8 @@ import pytest
 from climate_shadow_fakes import prior
 from test_climate_vacation import T0, TZ, VS, _records, _refit_data, _refit_job
 
-from battery_optimizer.climate.refit_guard import RefitGuard, check
+from battery_optimizer.climate import shadow
+from battery_optimizer.climate.refit_guard import RefitGuard, check, holdout_passes
 from battery_optimizer.service.config import _parse_refit_guard
 from battery_optimizer.service.metrics import ServiceMetrics
 
@@ -75,9 +76,20 @@ def test_disabled_accepts_everything_and_the_limits_are_configurable():
 
 def test_the_config_defaults_and_bad_values():
     assert _parse_refit_guard({}) == RefitGuard()
+    assert RefitGuard().holdout_days == 7  # the held-out check is on by default
     ok = _parse_refit_guard({"enabled": False, "max_change": 0.3, "max_prior_deviation": 2})
     assert (ok.enabled, ok.max_change, ok.max_prior_deviation) == (False, 0.3, 2.0)
+    held = _parse_refit_guard(
+        {"holdout_days": 7, "min_holdout_gain": 0.25, "min_holdout_origins": 30}
+    )
+    assert (held.holdout_days, held.min_holdout_gain, held.min_holdout_origins) == (7, 0.25, 30)
     for raw in (
+        {"holdout_days": -1},
+        {"holdout_days": 15},
+        {"holdout_days": 2.5},
+        {"min_holdout_gain": 0},
+        {"min_holdout_gain": 1},
+        {"min_holdout_origins": 0},
         {"max_change": 0},
         {"max_change": 6},
         {"max_prior_deviation": 11},
@@ -87,6 +99,21 @@ def test_the_config_defaults_and_bad_values():
     ):
         with pytest.raises(ValueError, match="refit_guard"):
             _parse_refit_guard(raw)
+
+
+@pytest.mark.parametrize(
+    ("result", "passes"),
+    [
+        ({"gain": 0.47, "origins": 130}, True),
+        ({"gain": 0.2, "origins": 48}, True),
+        ({"gain": 0.19, "origins": 130}, False),  # not better enough
+        ({"gain": 0.47, "origins": 47}, False),  # too few origins
+        ({"gain": -0.18, "origins": 91}, False),  # the 12-03 valley candidate
+        ({"days": 0}, False),  # no held-out day, or the fit failed
+    ],
+)
+def test_the_held_out_check_needs_the_gain_and_the_origins(result, passes):
+    assert holdout_passes(RefitGuard(holdout_days=7), result) is passes
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +126,7 @@ SEASON = prior().prior.params
 
 def _guarded_job(tmp_path, **guard):
     job = _refit_job(tmp_path)
+    guard = {"holdout_days": 0, **guard}  # the bounds alone unless a test asks for the check
     job.settings = replace(job.settings, refit_guard=RefitGuard(**guard), vacation=VS)
     job.metrics = ServiceMetrics()
     # the synthetic house fits to the parameter bounds, far from these parameters
@@ -167,3 +195,41 @@ def test_the_job_is_unchanged_with_the_guard_off(tmp_path):
     job._maybe_refit(_refit_data(), TODAY, T0)
     assert job.model["model_hash"] != "old" and job.refit_rejected is None
     assert _records(tmp_path, "climate_refit_rejections") == []
+
+
+def test_a_candidate_the_held_out_days_confirm_is_accepted_outside_the_bounds(tmp_path):
+    job = _guarded_job(tmp_path, holdout_days=4, min_holdout_origins=10)
+    job._maybe_refit(_refit_data(), TODAY, T0)
+    assert job.model["model_hash"] != "old" and job.refit_rejected is None
+    held = job.model["guard_holdout"]
+    assert held["reasons"] and held["days"] == 4 and held["last"] < TODAY.isoformat()
+    assert held["gain"] >= 0.2 and held["origins"] >= 10 and set(held["params"]) == {"ua", "q0"}
+    (rec,) = _records(tmp_path, "climate_models")
+    assert rec["guard_holdout"] == held
+    assert _records(tmp_path, "climate_refit_rejections") == []
+    assert _counted(job, "holdout_accepted") == 1.0 and _counted(job, "refitted") == 1.0
+
+
+def test_a_candidate_the_held_out_days_do_not_confirm_stays_rejected(tmp_path):
+    job = _guarded_job(tmp_path, holdout_days=4, min_holdout_gain=0.99, min_holdout_origins=10)
+    job._maybe_refit(_refit_data(), TODAY, T0)
+    assert job.model["model_hash"] == "old"
+    (rec,) = _records(tmp_path, "climate_refit_rejections")
+    assert rec["holdout"]["days"] == 4 and rec["holdout"]["gain"] < 0.99
+    assert job.refit_rejected["holdout"] == rec["holdout"]
+    assert _counted(job, "rejected") == 1.0 and _counted(job, "holdout_accepted") == 0.0
+
+
+def test_the_held_out_days_are_the_last_valid_window_days_and_left_out_of_the_fit(tmp_path):
+    job = _refit_job(tmp_path)
+    data = _refit_data()
+    skip = {TODAY - timedelta(days=1)}
+    out = shadow.holdout_check(
+        job.prior, data, job.cfg, TODAY, SEASON, holdout_days=3, skip_days=skip
+    )
+    assert (out["first"], out["last"]) == (
+        (TODAY - timedelta(days=4)).isoformat(),
+        (TODAY - timedelta(days=2)).isoformat(),
+    )
+    full = shadow.refit(job.prior, data, job.cfg, TODAY, skip_days=skip)
+    assert out["params"] != {n: full["params"][n] for n in ("ua", "q0")}
