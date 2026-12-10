@@ -372,6 +372,19 @@ class ArchiveSettings:
 
 
 @dataclass(frozen=True)
+class OutdoorFill:
+    """``climate_shadow.outdoor_fill``: the unknown outdoor slots of the live history read the
+    archived forecast plus the sensor's offset to it (``shadow.fill_outdoor``) instead of the last
+    valid reading held; on by default."""
+
+    enabled: bool = True
+    #: Days before the decision whose valid sensor slots give the offset to the forecast.
+    offset_days: int = 7
+    #: Fewest such slots for the offset; with fewer nothing is filled.
+    min_offset_slots: int = 24
+
+
+@dataclass(frozen=True)
 class ClimateShadowSettings:
     """Live shadow of the thermal model and the comfort MPC (track B2); reads only.
 
@@ -413,6 +426,8 @@ class ClimateShadowSettings:
     heat_pump_telemetry: TelemetryRule = field(default_factory=TelemetryRule)
     #: Plausibility bounds of the weekly ua/q0 refit (``climate/refit_guard.py``); on by default.
     refit_guard: RefitGuard = field(default_factory=RefitGuard)
+    #: Forecast fill of the unknown outdoor slots of the live history; off by default.
+    outdoor_fill: OutdoorFill = field(default_factory=OutdoorFill)
 
     def entities(self) -> tuple[str, ...]:
         return tuple(
@@ -1230,7 +1245,9 @@ _CLIMATE_SHADOW_KEYS = (
     "live_min_observer_slots",
     "heat_pump_telemetry",
     "refit_guard",
+    "outdoor_fill",
 )
+_OUTDOOR_FILL_KEYS = ("enabled", "offset_days", "min_offset_slots")
 _REFIT_GUARD_KEYS = (
     "enabled",
     "max_change",
@@ -1290,6 +1307,23 @@ def _parse_spike_guard(raw: Mapping[str, Any]) -> SpikeRule:
     if rule.max_hold_minutes < rule.window_minutes:
         raise ValueError(f"service config: {name}.max_hold_minutes must be at least window_minutes")
     return rule
+
+
+def _parse_outdoor_fill(raw: Mapping[str, Any]) -> OutdoorFill:
+    """``climate_shadow.outdoor_fill``: the forecast fill of the unknown outdoor slots."""
+    name = "climate_shadow.outdoor_fill"
+    _keys(raw, name, _OUTDOOR_FILL_KEYS)
+    d = OutdoorFill()
+    days = _int(raw.get("offset_days", d.offset_days), f"{name}.offset_days")
+    if days > 28:
+        raise ValueError(f"service config: {name}.offset_days must be at most 28")
+    return OutdoorFill(
+        enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
+        offset_days=days,
+        min_offset_slots=_int(
+            raw.get("min_offset_slots", d.min_offset_slots), f"{name}.min_offset_slots"
+        ),
+    )
 
 
 def _parse_refit_guard(raw: Mapping[str, Any]) -> RefitGuard:
@@ -1533,6 +1567,7 @@ def _parse_climate_shadow(raw: Mapping[str, Any]) -> ClimateShadowSettings:
         live_min_observer_slots=min_slots,
         heat_pump_telemetry=_parse_telemetry(_section(raw, "heat_pump_telemetry")),
         refit_guard=_parse_refit_guard(_section(raw, "refit_guard")),
+        outdoor_fill=_parse_outdoor_fill(_section(raw, "outdoor_fill")),
     )
 
 

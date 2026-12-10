@@ -13,6 +13,10 @@ while the compressor runs and warm in the sun, so the series is rebuilt from the
   and the monthly reference-station files in the data directory (manifest-hashed).
 - **Out:** `t_out`, `t_out_debiased`, `t_out_fused` and the filled-slot mask in `ClimateData`;
   `t_out_model` is the one the models read.
+- **Live (`climate_shadow`):** `t_out_model` is the debiased series (no station live); with
+  `climate_shadow.outdoor_fill` its unknown slots before the decision read the archived forecast plus the
+  sensor's offset to it (`shadow.nowcast_outdoor`, `shadow.fill_outdoor`), else the last valid reading is held
+  (`shadow.outdoor_series`). See [Live forecast fill](#live-forecast-fill-2026-12-10).
 - **Consumers:** [cop-model](cop-model.md), [thermal-model](thermal-model.md). Nothing battery-side.
 
 ## Calibrated on
@@ -75,6 +79,27 @@ series): the forecast is archived and the plan records the horizon it used, but 
 debiased series as a metric (the private `climate_scores` carry the `heat_plan_weather` diagnostic only); the
 debias offset against the reference station; the trusted, interpolated and unknown shares of the model's own
 slots as a metric.
+
+## Live forecast fill (2026-12-10)
+
+**Found.** Since the first vacation (2026-12-03) the compressor runs most of the night: the live history's slots
+were 30 % trusted, 25 % interpolated and 45 % unknown (55 %, 38 % and 7 % before 11-25). An unknown slot held the
+last valid reading, so a night's falling temperature was not seen. Against the AEMET station 08220 (SYNOP,
+`hack/climate_station.py`), 2026-12-03 to 12-10 (bias and RMSE, K): the held unknown slots +2.54 and 4.78
+(night +4.98 and 5.64), the valid sensor slots +1.89 and 2.90 (the sensor's own basis, which the models were
+fitted on), the archived forecast -0.41 and 1.60.
+
+**Change.** `climate_shadow.outdoor_fill` (on by default): an unknown slot before the decision
+reads the newest archived forecast issued at or before its start (at most `forecast_max_age_minutes` old) plus
+the median sensor-minus-forecast offset of the valid, not interpolated slots of the last `offset_days` (7). The
+series keeps the sensor's basis; the observer, the weekly refit and the scoring read it; the decision records
+`outdoor_fill`. The station stays offline.
+
+**Check** (live window 2026-10-25 to 12-10, offset recomputed daily): the unknown slots since 12-03 at +1.46 and
+2.21 against the station (night +1.81 and 2.53); the 24 h open-loop air RMSE of the kept parameters on 11-10 to
+11-24 from 0.414 to 0.377 K, of the 12-10 refit candidate from 0.353 to 0.306 K (12-04 to 12-09: unchanged for
+the kept parameters, 1.25 K; that bias is the refit's, not the outdoor's). The 12-10 candidate moves from `ua`
+0.210, `q0` 1.746 to 0.185, 1.498.
 
 ## Status
 
