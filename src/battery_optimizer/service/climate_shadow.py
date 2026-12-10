@@ -416,6 +416,7 @@ class ClimateShadowJob:
             d = shadow.build_live_data(
                 series, start=start, end=end, config=self.ccfg, site=self.site
             )
+            d, outdoor_fill = self._fill_outdoor(d, start, t0, inputs.forecast)
             today = local_date(t0, self.tz)
             self._maybe_refit(d, today, now, inputs.vacation)
             assert self.model is not None
@@ -436,6 +437,7 @@ class ClimateShadowJob:
                 d_in = shadow.build_live_data(
                     source, start=start, end=end, config=self.ccfg, site=self.site, stale=stale
                 )
+                d_in, _ = self._fill_outdoor(d_in, start, t0, inputs.forecast)
             rec = shadow.decide(
                 self.prior,
                 self.model,
@@ -449,6 +451,8 @@ class ClimateShadowJob:
                 min_observer_slots=self.settings.live_min_observer_slots,
                 vacation_model=self._walls(series, d_in, t0, inputs.vacation),
             )
+            if outdoor_fill is not None:
+                rec["outdoor_fill"] = outdoor_fill
         except Exception as exc:  # noqa: BLE001 - recorded, counted, retried next hour
             log.exception("climate shadow decision at %s failed", key)
             rec = {
@@ -494,6 +498,37 @@ class ClimateShadowJob:
             "at": now,
         }
         return summary
+
+    def _fill_outdoor(
+        self, d, start: datetime, t0: datetime, forecast: Mapping[str, Any] | None
+    ) -> tuple[Any, dict[str, Any] | None]:
+        """*d* with its unknown outdoor slots before *t0* read from the archived forecasts of the
+        decision's forecast entity (``climate_shadow.outdoor_fill``, :func:`shadow.fill_outdoor`)
+        and what was done; *d* and ``None`` when the fill is off or there is no forecast."""
+        rule = self.settings.outdoor_fill
+        if not rule.enabled or not forecast or not forecast.get("entity_id"):
+            return d, None
+        max_age = timedelta(minutes=self.settings.forecast_max_age_minutes)
+        entity = forecast["entity_id"]
+        # a record requested after a slot's start never reads it, so none after t0 reaches the
+        # history before t0
+        records = [
+            r
+            for r in iter_records(self.data_dir, "weather_forecasts", start - max_age, t0)
+            if r.get("entity_id") == entity
+        ]
+        upto = int(np.searchsorted(d.starts_us, int(t0.timestamp() * 1e6)))
+        nowcast = shadow.nowcast_outdoor(
+            records, d.starts_us, max_age_hours=max_age.total_seconds() / 3600
+        )
+        d, info = shadow.fill_outdoor(
+            d,
+            nowcast,
+            upto=upto,
+            offset_days=rule.offset_days,
+            min_offset_slots=rule.min_offset_slots,
+        )
+        return d, {**info, "records": len(records)}
 
     def _walls(
         self,

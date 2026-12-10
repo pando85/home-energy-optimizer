@@ -102,12 +102,14 @@ __all__ = [
     "decision_hours",
     "detect_optimizer_regime",
     "detect_regime",
+    "fill_outdoor",
     "fit_shadow_prior",
     "forecast_series",
     "live_config",
     "live_sources",
     "load_prior",
     "model_hash",
+    "nowcast_outdoor",
     "observer_inputs",
     "outdoor_series",
     "parse_dhw_plan",
@@ -299,6 +301,70 @@ def outdoor_series(d: ClimateData) -> np.ndarray:
     """B0's ``t_out_model``, with the last valid reading held where it is unknown (a compressor
     run longer than the debiasing cap, or the slots after the last valid reading)."""
     return np.where(np.isfinite(d.t_out_model), d.t_out_model, mpc_replay.causal_outdoor(d))
+
+
+def nowcast_outdoor(
+    records: Sequence[Mapping[str, Any]], starts_us: np.ndarray, *, max_age_hours: float
+) -> np.ndarray:
+    """Per slot, the outdoor temperature of the newest archived ``weather.get_forecasts`` record
+    requested at or before the slot's start and at most *max_age_hours* before it
+    (:func:`forecast_series` at the slot midpoint); ``NaN`` where there is none."""
+    starts = np.asarray(starts_us, dtype=np.int64)
+    out = np.full(starts.size, np.nan)
+    issued: list[tuple[int, Mapping[str, Any]]] = []
+    for rec in records:
+        try:
+            at = datetime.fromisoformat(str(rec["requested_at"]))
+        except KeyError, TypeError, ValueError:
+            continue
+        if at.tzinfo is not None:
+            issued.append((int(at.timestamp() * 1e6), rec))
+    if not issued:
+        return out
+    issued.sort(key=lambda x: x[0])
+    times = np.array([t for t, _ in issued], dtype=np.int64)
+    k = np.searchsorted(times, starts, side="right") - 1
+    fresh = (k >= 0) & (starts - times[np.maximum(k, 0)] <= int(max_age_hours * 3600e6))
+    for j in np.unique(k[fresh]):
+        sel = fresh & (k == j)
+        out[sel] = forecast_series(issued[j][1], starts[sel])
+    return out
+
+
+def fill_outdoor(
+    d: ClimateData,
+    nowcast: np.ndarray,
+    *,
+    upto: int,
+    offset_days: float,
+    min_offset_slots: int = 24,
+) -> tuple[ClimateData, dict[str, Any]]:
+    """*d* with the unknown ``t_out_model`` slots before *upto* read from the archived forecast
+    (*nowcast*, :func:`nowcast_outdoor`) plus the sensor's offset to it, instead of the last valid
+    reading held (:func:`outdoor_series`).
+
+    The Aquarea sensor is valid only after the compressor has been off a while, so in cold weather
+    the compressor runs for hours and nearly half the slots are unknown; holding the last reading
+    over a night kept the series 5 K above the AEMET station (2026-12).  The offset is the median
+    of ``t_out_model - nowcast`` on the valid, not interpolated slots of the *offset_days* before
+    *upto* (the series keeps the sensor's basis, which the model was fitted on); with fewer than
+    *min_offset_slots* such slots nothing is filled.  The second value says what was done."""
+    t_out = d.t_out_model
+    nowcast = np.asarray(nowcast, dtype=float)
+    before = np.arange(d.n) < upto
+    lo = upto - int(offset_days * 96)
+    valid = d.t_out_valid & ~d.t_out_interpolated & np.isfinite(t_out) & np.isfinite(nowcast)
+    ref = valid & before & (np.arange(d.n) >= lo)
+    info: dict[str, Any] = {"offset_slots": int(ref.sum()), "slots": 0}
+    if info["offset_slots"] < min_offset_slots:
+        return d, info
+    offset = float(np.median(t_out[ref] - nowcast[ref]))
+    fill = before & ~np.isfinite(t_out) & np.isfinite(nowcast)
+    info |= {"offset_k": round(offset, 3), "slots": int(fill.sum())}
+    if not fill.any():
+        return d, info
+    filled = np.where(fill, nowcast + offset, t_out)
+    return replace(d, t_out_debiased=filled, t_out_filled=None, t_out_source="debiased"), info
 
 
 def observer_inputs(d: ClimateData, diurnal: np.ndarray) -> np.ndarray:
