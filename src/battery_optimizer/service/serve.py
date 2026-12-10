@@ -70,6 +70,11 @@ def build_service(
             battery_commissioned_at=load_battery_telemetry(
                 config.source_path, config.overrides_path
             ).commissioned_at,
+            heat_pump_energy_entity=(
+                config.planning.heat_pump_plan.heat_energy_entity
+                if config.planning.heat_pump_plan.enabled
+                else None
+            ),
             interval_seconds=config.planning.interval_seconds,
         )
         fetcher = history.fetch

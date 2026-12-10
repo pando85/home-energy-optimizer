@@ -25,7 +25,7 @@ from test_climate_shadow_service import (
 
 from battery_optimizer.climate import plan_export
 from battery_optimizer.service.api import create_app
-from battery_optimizer.service.climate_shadow import ClimateShadowJob
+from battery_optimizer.service.climate_shadow import ClimateShadowJob, read_records
 from battery_optimizer.service.config import load_service_config
 from battery_optimizer.service.ha_guard import check_ws_message
 from battery_optimizer.service.sink import ShadowSink
@@ -162,6 +162,26 @@ def test_shadow_publishes_the_advisory_plan(tmp_path):
     for message in server.all_sent:
         check_ws_message(message)
     assert server.service_calls == []
+
+
+def test_the_plan_carries_its_heating_electricity_to_the_battery_load_forecast(tmp_path):
+    service, _ = run_once(tmp_path, "shadow")
+    job = service.climate
+    plan_id, elec = job.plan_elec
+    assert plan_id == job.plan["plan_id"] and len(elec) == job.plan["slots"]["n"] == 96
+    now = service.clock.now()
+    (rec,) = read_records(job.data_dir, "climate_decisions", now - timedelta(days=1), now)
+    # shadow: the heat pump does not follow the plan, so the forecast must not read it
+    assert service.heat_pump_plan(now) == (None, "climate_not_live")
+    service.climate_mode = lambda: plan_export.resolve_mode("live", "off", live_allowed=True)
+    # no actuator in this process: the heat pump cannot be following the plan
+    assert service.heat_pump_plan(now) == (None, "climate_not_live")
+    service.climate_not_following = lambda now: None  # the actuator applied the plan's slot
+    hp, reason = service.heat_pump_plan(now)
+    assert reason is None and hp.plan_id == plan_id and hp.elec_kwh == pytest.approx(elec)
+    assert hp.start == job.decision_time(now) and hp.at(hp.start) == pytest.approx(elec[0])
+    assert list(elec) == rec["plan"]["plan_elec_slot"]
+    assert sum(elec) == pytest.approx(rec["plan"]["plan_kwh"], abs=0.01)
 
 
 def test_live_is_a_request_only_and_the_plan_says_so(tmp_path):

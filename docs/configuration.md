@@ -251,6 +251,25 @@ Behaviour, records and numbers: [battery-load-forecast](components/battery-load-
 `hack/vacation_load_profile.py --prometheus-url <url> --window <leave> <return> [--replay]` replays a past
 window read-only (forecast error before and after, and with `--replay` the day-ahead battery plan).
 
+### Climate plan in the load forecast (`planning.heat_pump_plan`)
+
+The live LF-0 forecast under-reads winter load by about 20 % because it learns the heat pump by lag. With this
+on, every slot the climate plan covers (24 h) is forecast as LF-0 of the gross load minus the measured
+space-heating electricity, plus the plan's planned heating electricity (`plan_elec_slot`). It uses the plan only
+when the climate actuation is effectively `live`, the climate actuator applied the plan's slot on its last tick
+(no fallback, safe state, hold or failed write: during a write-path outage like 2026-12-04 the forecast
+stays LF-0) and the plan is this process's own, `planned` and unexpired;
+otherwise, and past the plan's end, the forecast is plain LF-0. `forecast_meta.heat_pump_plan` records the
+source, the covered slots and the fallback reason. **On by default**: it reads the plan only while the heat pump
+follows it (`climate_actuation.mode: live`, a homelab override, and the owner's mode at `live`); in shadow it
+stays plain LF-0 with reason `climate_not_live`. Rollback: `enabled: false`. Behaviour and numbers:
+[hp-consumption-forecast](components/hp-consumption-forecast.md).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | true | true reads the climate plan; false is plain LF-0, byte for byte, and the history fetch skips the counter |
+| `heat_energy_entity` | `sensor.aquarea_heat_energy_consumed` | HeishaMon space-heating energy counter (kWh) subtracted from the history; the plan's electricity is on the same basis. Hot water, standby and cooling stay in the residual |
+
 ### No recurring scheduler yet
 
 There is no recurring scheduler, cron job, or Kubernetes CronJob wired up for this toolkit yet.
