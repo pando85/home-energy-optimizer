@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.24.1](https://github.com/pando85/home-energy-optimizer/tree/v0.24.1) - 2026-12-14
+
+### Fixed
+
+- battery: Calibrate the climate plan's heat-pump electricity online ([56202ce](https://github.com/pando85/home-energy-optimizer/commit/56202ce94abbd0762ecb8d22ee34746dd22b5c82))
+- climate: Ship the fit the refit guard's held-out check tested ([7938e76](https://github.com/pando85/home-energy-optimizer/commit/7938e76ba5d0f6483fc6617787afa73d8fa4b185))
+
+### Documentation
+
+- components: Record the 0.24.0 deploy date in the regime log ([31c2bb4](https://github.com/pando85/home-energy-optimizer/commit/31c2bb4f68e4546f00672ed23ed9289659074ba3))
+
+### Chore
+
+- deps: Update github/codeql-action action to v4.39.6 ([f3e10fe](https://github.com/pando85/home-energy-optimizer/commit/f3e10fe83a80822b4b050a9c9b66f50394ecb3b7))
+- deps: Update python:3.14-slim docker digest to 03d49e0 ([a865c29](https://github.com/pando85/home-energy-optimizer/commit/a865c299ec7eef0a49e82f992e7c09c00ff94915))
+
 ## [v0.24.0](https://github.com/pando85/home-energy-optimizer/tree/v0.24.0) - 2026-12-10
 
 ### Added
