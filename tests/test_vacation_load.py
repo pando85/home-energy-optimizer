@@ -464,6 +464,7 @@ def stub_climate(service, recorded=()):
     service.climate = SimpleNamespace(
         held_window=lambda read, now: vacation.hold_last(read, None, now).window,
         recorded_windows=lambda: list(recorded),
+        executed_elec={},
     )
 
 

@@ -184,9 +184,19 @@ planning:
   # process's own unexpired plan while the climate mode is in effect live (climate_actuation.mode:
   # live); otherwise, and on the slots past the plan, plain LF-0.  forecast_meta.heat_pump_plan says
   # which.  Rollback: false (plain LF-0 everywhere and the plan hash unchanged).
+  # calibrate: the plan's electricity is scaled by measured / planned space-heating electricity of
+  # the slots a live plan executed in the last calibration_window_days days (each decision's first
+  # hour), clamped to [calibration_min_factor, calibration_max_factor], 1.0 with fewer than
+  # calibration_min_slots of them; forecast_meta.heat_pump_plan.calibration records it.  Rollback:
+  # calibrate: false (the plan as planned and the plan hash of before).
   heat_pump_plan:
     enabled: true
     heat_energy_entity: sensor.aquarea_heat_energy_consumed
+    calibrate: true
+    calibration_window_days: 3
+    calibration_min_slots: 96
+    calibration_min_factor: 0.7
+    calibration_max_factor: 1.3
   # Read-only thermal state and derate prediction (docs/planning/thermal-derate-aware-planning.md,
   # docs/service.md "Thermal shadow").  off (default): nothing is read, recorded or exposed, today's
   # service byte for byte.  shadow: reads Omnibattery's Temperature Charge Limit entities and the

@@ -177,6 +177,27 @@ class _RuntimeCollector(Collector):
                 "the plan's forecast_meta.heat_pump_plan.reason)",
                 float(hp_plan.get("slots_covered") or 0),
             )
+            calibration = hp_plan.get("calibration") or {}
+            yield gauge(
+                "load_forecast_heat_pump_plan_calibration_factor",
+                "Factor on the climate plan's space-heating electricity in the latest plan's load "
+                "forecast: measured over planned on the slots the live plan ran in the last days, "
+                "clamped (1: too few slots or calibration off, see "
+                "forecast_meta.heat_pump_plan.calibration.reason)",
+                calibration.get("factor"),
+            )
+            yield gauge(
+                "load_forecast_heat_pump_plan_calibration_ratio",
+                "Unclamped measured over planned space-heating electricity of the calibration "
+                "window (absent with too few slots)",
+                calibration.get("ratio"),
+            )
+            yield gauge(
+                "load_forecast_heat_pump_plan_calibration_slots",
+                "Slots the live climate plan ran with a known heat counter in the calibration "
+                "window",
+                calibration.get("slots"),
+            )
         yield gauge(
             "terminal_value_eur_per_kwh",
             "EUR/DC-kWh value of end-of-horizon SOC used by the planner",

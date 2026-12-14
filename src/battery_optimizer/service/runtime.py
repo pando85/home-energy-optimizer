@@ -142,7 +142,15 @@ from .full_charge import (
 from .ha_client import HACommandError, HARestClient, HAWebSocketClient, WSTransport
 from .ha_guard import actuation_allowlist
 from .history import ForecastUnavailableError, LoadForecast, LoadHistory, forecast_load
-from .hp_plan_load import HeatPumpPlan, apply_heat_pump_plan, plan_from_record, residual_history
+from .hp_plan_load import (
+    CALIBRATION_OFF,
+    HeatPumpPlan,
+    PlanCalibration,
+    apply_heat_pump_plan,
+    calibrate,
+    plan_from_record,
+    residual_history,
+)
 from .metrics import ServiceMetrics
 from .observer import SlotMeasurements, SlotObserver, normalise_value
 from .plan_tracker import (
@@ -1370,6 +1378,23 @@ class ShadowService:
             plan if residual is not None else None,
             reason=reason,
             usable_slots=usable,
+            calibration=self._heat_pump_plan_calibration(history),
+        )
+
+    def _heat_pump_plan_calibration(self, history: LoadHistory) -> PlanCalibration:
+        """The factor on the plan's electricity: measured over planned space heating of the slots
+        the live plan ran in the last days of *history* (:func:`.hp_plan_load.calibrate`)."""
+        settings = self.config.planning.heat_pump_plan
+        if not settings.calibrate:
+            return CALIBRATION_OFF
+        job = self.climate
+        return calibrate(
+            history,
+            {} if job is None else job.executed_elec,
+            window_days=settings.calibration_window_days,
+            min_slots=settings.calibration_min_slots,
+            min_factor=settings.calibration_min_factor,
+            max_factor=settings.calibration_max_factor,
         )
 
     def forecast_history(self) -> tuple[LoadHistory, dict[str, Any] | None]:

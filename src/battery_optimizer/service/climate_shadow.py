@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
@@ -242,6 +243,13 @@ class ClimateShadowJob:
         self.plan_elec: tuple[str, tuple[Any, ...]] | None = None
         #: The plan was solved by this process (a run of :meth:`run_once`), not rebuilt at load.
         self.plan_own = False
+        #: Slot start (UTC) -> the space-heating kWh the live plan that ran the slot planned for it
+        #: (each decision's first hour, a later decision of the same slot wins), ``None`` where no
+        #: live ``planned`` decision ran it; the last ``score_lookback_days + 2`` days, from the
+        #: store at load and every decision after.  The battery load forecast calibrates the plan's
+        #: electricity on it (``planning.heat_pump_plan.calibrate``).  Replaced, never mutated, so
+        #: the loop reads it while a run updates it.
+        self.executed_elec: dict[datetime, float | None] = {}
         #: The status of the decision record the plan was built from (``planned``, ``no_state``,
         #: ``no_inputs``, ``plan_failed``, ``error``): what the actuator's fallback reason names.
         self.plan_status: str | None = None
@@ -327,13 +335,16 @@ class ClimateShadowJob:
                 )
         lookback = now - timedelta(days=self.settings.score_lookback_days + 2)
         newest: dict[str, Any] | None = None
+        decisions: list[Mapping[str, Any]] = []
         for rec in iter_records(self.data_dir, "climate_decisions", lookback, until):
+            decisions.append(rec)
             if self._own(rec) and (newest is None or rec["t0"] > newest["t0"]):
                 newest = rec
             self.decided.add(rec["t0"])
             self.day_regimes.setdefault(rec["local_day"], set()).add(rec.get("regime") or "")
             if shadow.scorable(rec) and rec["t0"] not in scored and self._own(rec):
                 self.queue[rec["t0"]] = rec
+        self._note_executed(decisions, now)
         if newest is not None:  # a restart inside a plan's validity keeps serving it
             self._publish(newest, own=False)
         if self.walls_prior is not None:
@@ -385,6 +396,33 @@ class ClimateShadowJob:
         self.plan = plan
         self.plan_status = status
         self.plan_own = own
+
+    def _note_executed(self, decisions: Collection[Mapping[str, Any]], now: datetime) -> None:
+        """Record the slots *decisions* ran in :attr:`executed_elec`, oldest decision first (by
+        ``t0``, then ``run_at``: a redecision replaces the first), and drop the slots past the
+        lookback.  A decision runs its first hour: a live (``regime_state``) ``planned`` one with
+        its ``plan_elec_slot``; any other leaves those slots ``None``."""
+        step = timedelta(minutes=plan_export.SLOT_MINUTES)
+        per_run = max(1, self.interval // step)
+        out = dict(self.executed_elec)
+        for rec in sorted(decisions, key=lambda r: (str(r.get("t0")), str(r.get("run_at")))):
+            try:
+                t0 = datetime.fromisoformat(rec["t0"])
+            except KeyError, TypeError, ValueError:
+                continue
+            elec = (rec.get("plan") or {}).get("plan_elec_slot")
+            live = (
+                rec.get("status") == "planned"
+                and rec.get("regime_state") == "live"
+                and isinstance(elec, list)
+                and len(elec) >= per_run
+            )
+            for i in range(per_run):
+                v = elec[i] if live else None
+                ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                out[t0 + i * step] = float(v) if ok and v >= 0 else None
+        horizon = now - timedelta(days=self.settings.score_lookback_days + 2)
+        self.executed_elec = {s: v for s, v in out.items() if s >= horizon}
 
     def _own(self, rec: Mapping[str, Any]) -> bool:
         """A record of this job's lineage: its prior and its MPC config."""
@@ -484,6 +522,7 @@ class ClimateShadowJob:
         self._sticky_recovery(rec, now)
         self._write("climate_decisions", t0, rec)
         self._publish(rec, own=True)
+        self._note_executed([rec], now)
         self.decided.add(key)
         self.day_regimes.setdefault(rec["local_day"], set()).add(rec.get("regime") or "")
         if shadow.scorable(rec) and not redecision:  # a warm start is never scored

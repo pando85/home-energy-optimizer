@@ -941,6 +941,34 @@ def test_the_job_decides_refits_scores_and_resumes(tmp_path):
     assert snap["report"]["windows"]["legacy"]["verdict"] == "UNDETERMINED"
 
 
+def test_the_job_keeps_the_planned_electricity_of_the_slots_its_live_plans_ran(tmp_path):
+    samples = FakeSamples(MIDNIGHT - timedelta(days=12), MIDNIGHT + timedelta(days=3))
+    job = make_job(tmp_path, samples)
+    live = shadow.LiveInputs(regime="comfort", regime_state="live")
+    step = timedelta(minutes=15)
+    job.run_once(MIDNIGHT + timedelta(minutes=10), live)
+    first = read(tmp_path, "climate_decisions")[0]["plan"]["plan_elec_slot"]
+    assert job.executed_elec == {
+        MIDNIGHT + i * step: pytest.approx(first[i]) for i in range(4)
+    }  # the first hour: the next decision replaces the plan
+    job.run_once(MIDNIGHT + timedelta(hours=1, minutes=10), shadow.LiveInputs(regime="legacy"))
+    later = [MIDNIGHT + timedelta(hours=1) + i * step for i in range(4)]
+    assert len(job.executed_elec) == 8
+    assert all(job.executed_elec[s] is None for s in later)  # no live plan ran these
+    # a restarted job rebuilds the same map from the store
+    again = make_job(tmp_path, samples)
+    again.load(MIDNIGHT + timedelta(hours=2))
+    assert again.executed_elec == job.executed_elec
+    # a later decision of the same boundary (a redecision) replaces the earlier one
+    redo = {**read(tmp_path, "climate_decisions")[0], "run_at": "2099-01-01T00:00:00+00:00"}
+    redo["plan"] = {**redo["plan"], "plan_elec_slot": [0.5] * 96}
+    again._note_executed([redo], MIDNIGHT + timedelta(hours=2))
+    assert [again.executed_elec[MIDNIGHT + i * step] for i in range(4)] == [0.5] * 4
+    # slots past the lookback are dropped
+    again._note_executed([], MIDNIGHT + timedelta(days=30))
+    assert again.executed_elec == {}
+
+
 def test_the_job_reads_the_helpers_and_falls_back_without_them(tmp_path):
     samples = FakeSamples(MIDNIGHT - timedelta(days=12), MIDNIGHT + timedelta(days=3))
     legacy = shadow.LiveInputs(regime="legacy")
