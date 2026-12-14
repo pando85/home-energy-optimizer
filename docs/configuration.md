@@ -260,7 +260,9 @@ when the climate actuation is effectively `live`, the climate actuator applied t
 (no fallback, safe state, hold or failed write: during a write-path outage like 2026-12-04 the forecast
 stays LF-0) and the plan is this process's own, `planned` and unexpired;
 otherwise, and past the plan's end, the forecast is plain LF-0. `forecast_meta.heat_pump_plan` records the
-source, the covered slots and the fallback reason. **On by default**: it reads the plan only while the heat pump
+source, the covered slots and the fallback reason. The plan's electricity is calibrated online: scaled by the
+measured / planned ratio of the slots a live plan ran in the last days (`calibration`, `applied_hp_kwh` in the
+record), because the plan over-read the heat pump after a climate refit. **On by default**: it reads the plan only while the heat pump
 follows it (`climate_actuation.mode: live`, a homelab override, and the owner's mode at `live`); in shadow it
 stays plain LF-0 with reason `climate_not_live`. Rollback: `enabled: false`. Behaviour and numbers:
 [hp-consumption-forecast](components/hp-consumption-forecast.md).
@@ -269,6 +271,10 @@ stays plain LF-0 with reason `climate_not_live`. Rollback: `enabled: false`. Beh
 |---|---|---|
 | `enabled` | true | true reads the climate plan; false is plain LF-0, byte for byte, and the history fetch skips the counter |
 | `heat_energy_entity` | `sensor.aquarea_heat_energy_consumed` | HeishaMon space-heating energy counter (kWh) subtracted from the history; the plan's electricity is on the same basis. Hot water, standby and cooling stay in the residual |
+| `calibrate` | true | scales the plan's electricity by measured / planned space-heating electricity (the counter above) of the slots a live plan ran in the last `calibration_window_days` days of the history; false is the plan as planned (rollback, plan hash of before) |
+| `calibration_window_days` | 3 | days of history before the cutoff the ratio reads (1 to 7) |
+| `calibration_min_slots` | 96 | fewer executed slots with a known counter in the window: factor 1.0 (reason `too_few_slots`) |
+| `calibration_min_factor`, `calibration_max_factor` | 0.7, 1.3 | clamp of the factor (at most 1 and at least 1) |
 
 ### No recurring scheduler yet
 

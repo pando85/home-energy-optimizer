@@ -311,6 +311,15 @@ class HeatPumpPlanSettings:
     #: The heat pump's space-heating electricity counter (kWh, HeishaMon basis: the basis of the
     #: plan's ``plan_elec_slot``), taken off the trailing history before LF-0.
     heat_energy_entity: str = "sensor.aquarea_heat_energy_consumed"
+    #: On (the default): the plan's electricity is scaled by the measured / planned ratio of the
+    #: slots the live plan executed in the last ``calibration_window_days`` days of the history,
+    #: clamped to ``[calibration_min_factor, calibration_max_factor]``, 1.0 with fewer than
+    #: ``calibration_min_slots`` of them.  Off: the plan as planned (rollback).
+    calibrate: bool = True
+    calibration_window_days: int = 3
+    calibration_min_slots: int = 96
+    calibration_min_factor: float = 0.7
+    calibration_max_factor: float = 1.3
 
 
 @dataclass(frozen=True)
@@ -1018,6 +1027,10 @@ class ServiceConfig:
         if not self.planning.heat_pump_plan.enabled:
             # Off, the forecast is plain LF-0: keep the hash from before the switch existed.
             public["planning"].pop("heat_pump_plan", None)
+        elif not self.planning.heat_pump_plan.calibrate:
+            # The plan as planned: keep the hash from before the calibration existed.
+            for key in [k for k in public["planning"]["heat_pump_plan"] if k.startswith("calib")]:
+                public["planning"]["heat_pump_plan"].pop(key)
         if not self.planning.high_soc_cost_eur_per_kwh_h:
             # An inactive dwell cost leaves every plan alone: keep the hash from before it existed.
             public["planning"].pop("high_soc_threshold_frac", None)
@@ -2242,7 +2255,15 @@ _VACATION_LOAD_KEYS = (
 )
 
 
-_HEAT_PUMP_PLAN_KEYS = ("enabled", "heat_energy_entity")
+_HEAT_PUMP_PLAN_KEYS = (
+    "enabled",
+    "heat_energy_entity",
+    "calibrate",
+    "calibration_window_days",
+    "calibration_min_slots",
+    "calibration_min_factor",
+    "calibration_max_factor",
+)
 
 
 def _parse_heat_pump_plan(raw: Mapping[str, Any]) -> HeatPumpPlanSettings:
@@ -2255,9 +2276,36 @@ def _parse_heat_pump_plan(raw: Mapping[str, Any]) -> HeatPumpPlanSettings:
     entity = raw.get("heat_energy_entity", d.heat_energy_entity)
     if not isinstance(entity, str) or not entity.startswith("sensor."):
         raise ValueError(f"service config: {name}.heat_energy_entity must be a sensor entity id")
+    window = _int(
+        raw.get("calibration_window_days", d.calibration_window_days),
+        f"{name}.calibration_window_days",
+    )
+    if window > 7:  # the climate job keeps the executed plans of its score lookback (7 + 2 days)
+        raise ValueError(f"service config: {name}.calibration_window_days must be at most 7")
+    min_factor = _positive(
+        raw.get("calibration_min_factor", d.calibration_min_factor),
+        f"{name}.calibration_min_factor",
+    )
+    max_factor = _positive(
+        raw.get("calibration_max_factor", d.calibration_max_factor),
+        f"{name}.calibration_max_factor",
+    )
+    if not min_factor <= 1.0 <= max_factor:
+        raise ValueError(
+            f"service config: {name}.calibration_min_factor must be at most 1 and "
+            "calibration_max_factor at least 1"
+        )
     return HeatPumpPlanSettings(
         enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
         heat_energy_entity=entity,
+        calibrate=_bool(raw.get("calibrate", d.calibrate), f"{name}.calibrate"),
+        calibration_window_days=window,
+        calibration_min_slots=_int(
+            raw.get("calibration_min_slots", d.calibration_min_slots),
+            f"{name}.calibration_min_slots",
+        ),
+        calibration_min_factor=min_factor,
+        calibration_max_factor=max_factor,
     )
 
 

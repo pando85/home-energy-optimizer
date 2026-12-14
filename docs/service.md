@@ -86,9 +86,11 @@ The heat pump has its own, independent switch: `climate_actuation.mode` (`shadow
   [battery-load-forecast](components/battery-load-forecast.md#vacation-load-profile-2026-12-03)).
   With `planning.heat_pump_plan.enabled` (on by default) and the climate actuation effectively `live`, the
   slots the process's own unexpired climate plan covers, while the climate actuator applying it (`ClimateActuator.not_following`: a live actuator in control whose last tick, at most 5 minutes old, applied a plan slot with every write confirmed; otherwise `actuator_stale`, `actuator_not_in_control`, `actuator_vacation_hold`, `actuator_hold`, `actuator_write_failed`, `actuator_fallback` or `actuator_not_direct_mode`, and plain LF-0), read LF-0 of the history minus the HeishaMon
-  space-heating counter plus the plan's `plan_elec_slot` (`service/hp_plan_load.py`); other slots and any
+  space-heating counter plus the plan's `plan_elec_slot` times the plan calibration (measured / planned
+  space heating of the slots a live plan ran in the last 3 days, clamped 0.7 to 1.3, 1.0 with too few;
+  `calibrate`, on by default) (`service/hp_plan_load.py`); other slots and any
   unusable plan stay plain LF-0. `forecast_meta.heat_pump_plan` records `source` (`lf0` or
-  `lf0_residual_plus_hp_plan`), `slots_covered`, the plan id and the fallback `reason`; `/status`
+  `lf0_residual_plus_hp_plan`), `slots_covered`, the plan id, the fallback `reason` and `calibration`; `/status`
   `heat_pump_plan_load` repeats the latest plan's record
   ([hp-consumption-forecast](components/hp-consumption-forecast.md)).
 * **History:** `extract_prom.query_range_vector` (instant queries over range vectors, never
@@ -400,6 +402,9 @@ ID, price, timestamp or household reading is a label.
 | `vacation_load_history_excluded_days` | gauge: vacation days the latest plan's normal forecast left out of its trailing history (0: none, or not applied for want of days) | — |
 | `vacation_load_profile_daily_kwh` | gauge: daily energy of the profile in hand (absent without one) | `source` |
 | `load_forecast_heat_pump_plan_slots` | gauge: slots of the latest plan's load forecast that read the climate plan's heating electricity (0: plain LF-0, see `forecast_meta.heat_pump_plan.reason`). Only with `planning.heat_pump_plan.enabled` | — |
+| `load_forecast_heat_pump_plan_calibration_factor` | gauge: factor on the climate plan's heating electricity in the latest plan's load forecast (1: too few executed slots or `calibrate: false`, see `forecast_meta.heat_pump_plan.calibration.reason`). Only with `planning.heat_pump_plan.enabled` | — |
+| `load_forecast_heat_pump_plan_calibration_ratio` | gauge: unclamped measured / planned space-heating electricity of the calibration window; absent with too few slots | — |
+| `load_forecast_heat_pump_plan_calibration_slots` | gauge: slots a live climate plan ran with a known heat counter in the calibration window | — |
 | `planner_storage_value_eur_per_kwh` | gauge: the latest plan's [marginal value of stored energy](#storage-value-of-the-plan) at the end of its first slot, EUR per AC kWh discharged (absent when the extra solve found none) | — |
 | `shadow_slots_total` | counter | `decision` (`intent`, `late_intent`, `no_plan`, `plan_expired`, `not_ready`, `not_observed`) |
 | `shadow_planned_energy_kwh_total`, `shadow_actual_battery_energy_kwh_total` | counter | `direction` |
