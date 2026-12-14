@@ -820,6 +820,7 @@ class ClimateShadowJob:
         else:
             self.refit_rejected = None
         model["kind"] = "climate_model"
+        model["free_rise_k"] = shadow.free_rise_k(model["params"])
         model["mpc_config_sha256"] = self.cfg.sha256
         model["climate_config_sha256"] = self.ccfg.sha256
         self._write("climate_models", now, model)
@@ -858,21 +859,41 @@ class ClimateShadowJob:
                 last if last is not None else self.prior.prior.params,
                 holdout_days=guard.holdout_days,
                 skip_days=skip,
+                hold_ua=guard.hold_ua_check,
             )
-            if refit_guard.holdout_passes(guard, holdout):
-                model["guard_holdout"] = {"reasons": reasons, **holdout}
-                log.info(
-                    "climate shadow refit outside the bounds accepted by the held-out check "
-                    "(%s to %s: RMSE %.3f K against %.3f K kept): %s",
-                    holdout["first"],
-                    holdout["last"],
-                    holdout["rmse_k"],
-                    holdout["kept_rmse_k"],
-                    "; ".join(reasons),
-                )
-                if self.metrics is not None:
-                    self.metrics.climate_refits.labels(result="holdout_accepted").inc()
-                return True
+            choice = refit_guard.holdout_choice(guard, holdout)
+            if choice is not None:
+                names = tuple(model["reestimated"])
+                tested = holdout["params"] if choice == "joint" else holdout["held_ua"]["params"]
+                ship_tested = guard.ship_tested or choice == "held_ua"
+                shipped = {**model["params"], **tested} if ship_tested else model["params"]
+                capped = refit_guard.override_check(guard, names, shipped, self.prior.prior.params)
+                if not capped:
+                    model["guard_holdout"] = {
+                        "reasons": reasons,
+                        "choice": choice,
+                        "shipped": "tested" if ship_tested else "full_window",
+                        "full_window_params": {n: model["params"][n] for n in names},
+                        **holdout,
+                    }
+                    if ship_tested:
+                        model["params"] = shipped
+                        model["model_hash"] = shadow.model_hash(self.prior.prior_id, shipped)
+                    log.info(
+                        "climate shadow refit outside the bounds accepted by the held-out check "
+                        "(%s to %s, %s fit shipped %s: RMSE %.3f K against %.3f K kept): %s",
+                        holdout["first"],
+                        holdout["last"],
+                        choice,
+                        model["guard_holdout"]["shipped"],
+                        holdout["rmse_k"] if choice == "joint" else holdout["held_ua"]["rmse_k"],
+                        holdout["kept_rmse_k"],
+                        "; ".join(reasons),
+                    )
+                    if self.metrics is not None:
+                        self.metrics.climate_refits.labels(result="holdout_accepted").inc()
+                    return True
+                reasons = [*reasons, *capped]
         self.refit_rejected = {
             "day": today.isoformat(),
             "reasons": reasons,
@@ -969,6 +990,12 @@ class ClimateShadowJob:
             "prior_id": self.prior.prior_id,
             "model_hash": (self.model or {}).get("model_hash"),
             "model_valid_from": (self.model or {}).get("valid_from"),
+            "model_params": {
+                n: float(v)
+                for n, v in ((self.model or {}).get("params") or {}).items()
+                if n in ("ua", "q0")
+            },
+            "model_free_rise_k": shadow.free_rise_k((self.model or {}).get("params") or {}),
             "last_run_at": at,
             "last_refit_at": self.refit_at,
             "refit_paused": self.refit_paused,

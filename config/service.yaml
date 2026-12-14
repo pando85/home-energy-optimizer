@@ -546,6 +546,12 @@ climate_shadow:
   # days (0: no check) predicts those days at least min_holdout_gain better than the kept
   # parameters (pooled open-loop 6/12/24 h air RMSE from at least min_holdout_origins hourly
   # origins); recorded as guard_holdout in the model record.  Rollback: holdout_days: 0.
+  # Amendment 2026-12-14: an override ships the fit the check scored (ship_tested; false: the
+  # full-window fit, as from 12-10), the check also scores a fit with ua held at the kept value
+  # (hold_ua_check) and ships the joint ua/q0 fit only when it beats that one by joint_margin, and
+  # no override ships parameters more than max_override_deviation (a fraction of |prior|, 0: no
+  # cap) from the prior.  Rollback of each: ship_tested: false, hold_ua_check: false,
+  # max_override_deviation: 0.
   refit_guard:
     enabled: true
     max_change: 0.5
@@ -553,6 +559,10 @@ climate_shadow:
     holdout_days: 7
     min_holdout_gain: 0.2
     min_holdout_origins: 48
+    ship_tested: true
+    hold_ua_check: true
+    joint_margin: 0.1
+    max_override_deviation: 4.0
   # Outdoor fill of the live history (shadow.fill_outdoor, outdoor-temperature component page): where
   # the debiased sensor series is unknown before the decision (a compressor run longer than 6 h, or
   # the run in progress) it reads the archived forecast (the newest record issued before the slot,

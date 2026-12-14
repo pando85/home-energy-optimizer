@@ -738,3 +738,46 @@ candidate of the 12-03 amendment stays rejected), 12-04 -0.19, 12-06 +0.09 (reje
 accepted), 12-10 +0.33 (130 origins). With 5 days 12-06 would have passed (+0.45); with 10 days no day would
 (the held-out days then reach back before the vacation). The check costs one more refit and two observer runs,
 on rejected days only (at most once a day). Rollback: `holdout_days: 0`.
+
+## Amendment 2026-12-14 (held-out check ships what it tested)
+
+**What was found.** The first override (12-10, model `d0d894424bae7e92`) shipped the full-window fit (`ua`
+0.194, `q0` 1.59), not the fit the check had scored (0.145, 1.10), and the bounds then measure from the
+shipped one. Its 24 h bias fell from +1.2 K to +0.15 K, but its planned heat-pump electricity ran 20 to 100 %
+above the measured on 12-10 to 12-13. Offline replay of the 12-10 refit on the live window (prior
+`2311c010392f`, vacation days out, the check's pooled 6/12/24 h open-loop air RMSE), scored on the 7 held-out
+days and on 12-11 to 12-13, which no fit had seen:
+
+| Fit | `ua` | `q0` | `q0/ua` (K) | Held-out days | 12-11 to 12-13 |
+|---|---|---|---|---|---|
+| kept | 0.074 | 0.378 | 5.1 | 0.85 | 0.70 |
+| full window, as shipped | 0.194 | 1.585 | 8.2 | (fitted on them) | 0.59 |
+| held-out fit, as tested | 0.145 | 1.102 | 7.6 | (scored, gain 0.46) | 0.40 |
+| `ua` held at the kept value, `q0` refitted without the held-out days | 0.074 | 0.277 | 3.7 | 0.75 | 0.61 |
+
+(The replay's own fits differ a little from the live ones, `ua` 0.122 and 0.185, from the outdoor fill and the
+window start; the ranking is the same.) The tested fit predicted the unseen days a third better than the
+shipped one. The joint `ua`/`q0` move was real: it beat the fit that moves the gains alone by 35 %.
+
+**Decision** (`climate_shadow.refit_guard`, on by default):
+
+1. **`ship_tested`**: an override ships the parameters the check scored. The record keeps the full-window fit
+   (`guard_holdout.full_window_params`) and says what shipped (`shipped`: `tested` or `full_window`).
+2. **`hold_ua_check`, `joint_margin` 0.1**: the check also refits the other re-estimated parameters with `ua`
+   held at the kept value and scores that fit on the same days (`held_ua`, `gain_over_held_ua`). The joint
+   fit ships only when it passes `min_holdout_gain` against the kept parameters and beats the `ua`-held fit
+   by `joint_margin`; otherwise the `ua`-held fit ships when it passes `min_holdout_gain`; otherwise the
+   rejection stands. `guard_holdout.choice` is `joint` or `held_ua`. A slide along the flat valley that
+   explains the days no better than a change of the free heat alone is not shipped.
+3. **`max_override_deviation` 4.0**: no override ships a parameter more than 400 % from the prior (5 times it);
+   the bounds measure from the last accepted refit, so a run of overrides had no ceiling. The tested 12-10 fit
+   passes (`q0` +249 %); the shipped one would not (+403 %). A cap of 2 (3 times the prior, the first proposal)
+   would have rejected the best fit, so the cap is a net for a clearly broken fit only.
+4. **Free rise** `q0/ua`: how many K the internal gains alone hold the house above outdoor, the one figure
+   the valley moves (prior 4.0 K). On every `climate_models` record (`free_rise_k`) and as gauges
+   `climate_shadow_model_free_rise_kelvin` and `climate_shadow_model_parameter{name}` (the `ua` and `q0` in
+   force).
+
+The check costs one more fit and one more observer run, on rejected days only. Rollback: `ship_tested: false`,
+`hold_ua_check: false`, `max_override_deviation: 0`. The model in force (12-10) is not refitted by this change;
+the next weekly refit (12-17) is the first to go through it.

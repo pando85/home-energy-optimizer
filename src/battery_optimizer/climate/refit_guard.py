@@ -21,6 +21,20 @@ prediction stayed 1.2 K warm.  With ``holdout_days`` the job then runs a **held-
 that fit predicts them at least ``min_holdout_gain`` better than the kept parameters (pooled
 open-loop RMSE, at least ``min_holdout_origins`` origins).  A move along the flat valley does not
 predict unseen days better; a real change of the plant does.
+
+Amendment 2026-12-14 (the 12-10 acceptance): the check scored one fit and the job shipped another.
+The full-window candidate (``ua`` 0.194, ``q0`` 1.59) was not the tested fit (0.145, 1.10), and on
+the next three unseen days the tested fit predicted a third better (pooled RMSE 0.40 K against
+0.59 K, the kept parameters 0.70 K).  So:
+
+* ``ship_tested``: an override ships the parameters the check scored, not the full-window fit.
+* ``hold_ua_check``: the check also refits the gains with ``ua`` held at the kept value (the
+  valley's other way out: the same unseen days explained by free heat alone) and accepts the joint
+  ``ua``/``q0`` move only when it beats that fit by ``joint_margin``; otherwise that fit is shipped
+  when it beats the kept parameters by ``min_holdout_gain``.
+* ``max_override_deviation``: an outer cap no override passes (a fraction of ``|prior|``, 0: none);
+  the bounds measure from the last accepted refit, so without it a run of overrides could drift
+  without limit.
 """
 
 from __future__ import annotations
@@ -28,7 +42,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-__all__ = ["RefitGuard", "check", "holdout_passes"]
+__all__ = ["RefitGuard", "check", "holdout_choice", "override_check"]
 
 
 @dataclass(frozen=True)
@@ -46,6 +60,14 @@ class RefitGuard:
     min_holdout_gain: float = 0.2
     #: Fewest scored origins on the held-out days for the check to count.
     min_holdout_origins: int = 48
+    #: An override ships the fit the held-out check scored (``False``: the full-window fit).
+    ship_tested: bool = True
+    #: The check also scores a fit with ``ua`` held at the kept value (the gains alone).
+    hold_ua_check: bool = True
+    #: Smallest relative RMSE gain of the joint fit over the ``ua``-held fit to ship the joint fit.
+    joint_margin: float = 0.1
+    #: Largest distance of an override from the prior, as a fraction of ``|prior|`` (0: no cap).
+    max_override_deviation: float = 4.0
 
 
 def check(
@@ -80,9 +102,47 @@ def check(
     return reasons
 
 
-def holdout_passes(guard: RefitGuard, result: Mapping[str, object]) -> bool:
-    """Whether the held-out check *result* (:func:`.shadow.holdout_check`) overrides the bounds."""
-    gain, origins = result.get("gain"), result.get("origins")
-    if not isinstance(gain, float | int) or not isinstance(origins, int):
-        return False
-    return origins >= guard.min_holdout_origins and gain >= guard.min_holdout_gain
+def holdout_choice(guard: RefitGuard, result: Mapping[str, object]) -> str | None:
+    """Which fit of the held-out check *result* (:func:`.shadow.holdout_check`) overrides the
+    bounds: ``"joint"`` (the re-estimated parameters together), ``"held_ua"`` (``ua`` held at the
+    kept value, the rest refitted) or ``None`` (the rejection stands)."""
+    origins = result.get("origins")
+    if not isinstance(origins, int) or origins < guard.min_holdout_origins:
+        return None
+
+    def gain(r: Mapping[str, object] | None) -> float | None:
+        g = None if r is None else r.get("gain")
+        return float(g) if isinstance(g, float | int) else None
+
+    joint = gain(result)
+    held = result.get("held_ua") if guard.hold_ua_check else None
+    held = held if isinstance(held, Mapping) else None
+    held_gain = gain(held)
+    joint_ok = joint is not None and joint >= guard.min_holdout_gain
+    if held_gain is None:  # no alternative fit (off, or it failed): the joint fit alone decides
+        return "joint" if joint_ok else None
+    over = result.get("gain_over_held_ua")
+    if joint_ok and isinstance(over, float | int) and over >= guard.joint_margin:
+        return "joint"
+    return "held_ua" if held_gain >= guard.min_holdout_gain else None
+
+
+def override_check(
+    guard: RefitGuard,
+    names: Sequence[str],
+    candidate: Mapping[str, float],
+    prior: Mapping[str, float],
+) -> list[str]:
+    """Why the parameters an override would ship are past the outer cap (empty: they are not)."""
+    if guard.max_override_deviation <= 0:
+        return []
+    reasons: list[str] = []
+    for name in names:
+        new, base = float(candidate[name]), float(prior[name])
+        dev = (new - base) / max(abs(base), 1e-9)
+        if abs(dev) > guard.max_override_deviation:
+            reasons.append(
+                f"{name} {new:.4g} is {dev:+.0%} from the prior {base:.4g} "
+                f"(held-out override limit {guard.max_override_deviation:.0%})"
+            )
+    return reasons

@@ -1285,6 +1285,10 @@ _REFIT_GUARD_KEYS = (
     "holdout_days",
     "min_holdout_gain",
     "min_holdout_origins",
+    "ship_tested",
+    "hold_ua_check",
+    "joint_margin",
+    "max_override_deviation",
 )
 _TELEMETRY_KEYS = ("enabled", "max_age_minutes", "entities")
 _VACATION_KEYS = (
@@ -1376,6 +1380,19 @@ def _parse_refit_guard(raw: Mapping[str, Any]) -> RefitGuard:
         raise ValueError(
             f"service config: {name}.holdout_days must be at most 14 and min_holdout_gain below 1"
         )
+    margin = _positive(
+        raw.get("joint_margin", d.joint_margin), f"{name}.joint_margin", allow_zero=True
+    )
+    cap = _positive(
+        raw.get("max_override_deviation", d.max_override_deviation),
+        f"{name}.max_override_deviation",
+        allow_zero=True,
+    )
+    if margin >= 1.0 or cap > 20.0:
+        raise ValueError(
+            f"service config: {name}.joint_margin must be below 1 and "
+            "max_override_deviation at most 20"
+        )
     return RefitGuard(
         enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
         max_change=change,
@@ -1385,6 +1402,10 @@ def _parse_refit_guard(raw: Mapping[str, Any]) -> RefitGuard:
         min_holdout_origins=_int(
             raw.get("min_holdout_origins", d.min_holdout_origins), f"{name}.min_holdout_origins"
         ),
+        ship_tested=_bool(raw.get("ship_tested", d.ship_tested), f"{name}.ship_tested"),
+        hold_ua_check=_bool(raw.get("hold_ua_check", d.hold_ua_check), f"{name}.hold_ua_check"),
+        joint_margin=margin,
+        max_override_deviation=cap,
     )
 
 
