@@ -52,6 +52,14 @@ just release           # cut a release (see the release skill)
   analysis (`hack/climate_vacation_followup.py`) drives the next fix release. Safety nets: 12 degC guard,
   recovery-slack alert, late-warm-up alert, 2 h margin, config-switch rollback. Owner policy of 2026-12-03:
   [ADR-0010 amendment](docs/adr/0010-vacation-mode.md#amendment-2026-12-03-post-vacation-plan).
+- New fixes ship **on**: enabled in the code default and `config/service.yaml`, so production shows at the next
+  deploy whether they work; the config switch is the rollback (the safety rules below still forbid a `live`
+  actuation default).
+- Review sessions ("how are the optimizers doing, what can we improve"): follow
+  `.opencode/skills/review-session/SKILL.md`; once fixes are agreed, carry them through release, deploy and live
+  verification without asking at each step.
+- Keep no agent memory or notes outside the repository: rules belong in this file or a skill, open threads in
+  `docs/planning/review-followups.md`, decisions in `docs/adr/` and the component records.
 - Component records: a PR that changes a component's behaviour or calibration, or reflects a plant or
   control change, updates its page in `docs/components/` and the regime log, then either runs the page's
   recalibration or marks the dependent components `stale` (see `docs/components/README.md`).
