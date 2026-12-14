@@ -133,7 +133,7 @@ A window of the current model only was not clearly better on these days and is n
 
 **provisional** (deployed 2026-12-10 with release 0.24.0, homelab #4968): the in-process interface is built behind
 `planning.heat_pump_plan.enabled` (on by default); only an offline sanity check, no paired
-forecast-eval against LF-0 yet ([regime log](regime-log.md)). 2026-12-14 (deploy date goes here): the plan's
+forecast-eval against LF-0 yet ([regime log](regime-log.md)). 2026-12-14 (deployed 2026-12-14 with release 0.24.1, homelab #5011): the plan's
 electricity is calibrated online (`calibrate`, on by default), offline replay only. Before: **planned** (2026-10-30). **LF-1 stale since 2026-11-18**: the legacy space-heating
 rule was retired that day ([regime log](regime-log.md)), so its replay describes a rule that no longer runs; the plan
 the HP-plan interface carries is the optimizer's own climate plan ([ADR-0009](../adr/0009-live-climate-control.md)); LF-1 is parked as a forward-looking forecaster either way.
