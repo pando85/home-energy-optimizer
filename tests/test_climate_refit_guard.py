@@ -10,9 +10,9 @@ from climate_shadow_fakes import prior
 from test_climate_vacation import T0, TZ, VS, _records, _refit_data, _refit_job
 
 from battery_optimizer.climate import shadow
-from battery_optimizer.climate.refit_guard import RefitGuard, check, holdout_passes
+from battery_optimizer.climate.refit_guard import RefitGuard, check, holdout_choice, override_check
 from battery_optimizer.service.config import _parse_refit_guard
-from battery_optimizer.service.metrics import ServiceMetrics
+from battery_optimizer.service.metrics import ServiceMetrics, _climate_families
 
 G = RefitGuard()
 NAMES = ("ua", "q0")
@@ -83,7 +83,34 @@ def test_the_config_defaults_and_bad_values():
         {"holdout_days": 7, "min_holdout_gain": 0.25, "min_holdout_origins": 30}
     )
     assert (held.holdout_days, held.min_holdout_gain, held.min_holdout_origins) == (7, 0.25, 30)
+    d = RefitGuard()  # the 2026-12-14 amendment is on by default
+    assert (d.ship_tested, d.hold_ua_check, d.joint_margin, d.max_override_deviation) == (
+        True,
+        True,
+        0.1,
+        4.0,
+    )
+    off = _parse_refit_guard(
+        {
+            "ship_tested": False,
+            "hold_ua_check": False,
+            "joint_margin": 0,
+            "max_override_deviation": 0,
+        }
+    )
+    assert (off.ship_tested, off.hold_ua_check, off.joint_margin, off.max_override_deviation) == (
+        False,
+        False,
+        0.0,
+        0.0,
+    )
     for raw in (
+        {"ship_tested": "yes"},
+        {"hold_ua_check": 1},
+        {"joint_margin": -0.1},
+        {"joint_margin": 1},
+        {"max_override_deviation": -1},
+        {"max_override_deviation": 21},
         {"holdout_days": -1},
         {"holdout_days": 15},
         {"holdout_days": 2.5},
@@ -113,7 +140,50 @@ def test_the_config_defaults_and_bad_values():
     ],
 )
 def test_the_held_out_check_needs_the_gain_and_the_origins(result, passes):
-    assert holdout_passes(RefitGuard(holdout_days=7), result) is passes
+    assert (holdout_choice(RefitGuard(holdout_days=7), result) == "joint") is passes
+
+
+def _dec10(joint: float, held: float, kept: float = 0.848) -> dict:
+    return {
+        "origins": 130,
+        "rmse_k": joint,
+        "kept_rmse_k": kept,
+        "gain": round(1 - joint / kept, 4),
+        "held_ua": {"rmse_k": held, "gain": round(1 - held / kept, 4)},
+        "gain_over_held_ua": round(1 - joint / held, 4),
+    }
+
+
+def test_the_joint_move_must_beat_the_gains_refitted_with_ua_held():
+    # the 12-10 replay: joint 0.485, ua held 0.748, kept 0.848 on the held-out days
+    assert holdout_choice(G, _dec10(0.485, 0.748)) == "joint"
+    # the joint fit barely beats the ua-held fit, which beats the kept parameters: that one
+    assert holdout_choice(G, _dec10(0.50, 0.53)) == "held_ua"
+    # neither beats the kept parameters by min_holdout_gain
+    assert holdout_choice(G, _dec10(0.75, 0.74)) is None
+    # the joint fit passes on its own but not against the ua-held fit, which fails: rejected
+    assert holdout_choice(G, _dec10(0.66, 0.70)) is None
+    # off: the joint fit against the kept parameters alone, as on 12-10
+    assert holdout_choice(replace(G, hold_ua_check=False), _dec10(0.66, 0.70)) == "joint"
+    # without an alternative fit (it failed) the joint fit decides
+    alone = {k: v for k, v in _dec10(0.485, 0.748).items() if k != "held_ua"}
+    assert holdout_choice(G, alone) == "joint"
+    assert holdout_choice(G, {**_dec10(0.485, 0.748), "origins": 47}) is None
+
+
+def test_no_override_ships_parameters_past_the_outer_cap():
+    # 12-10: the tested fit (q0 +249 % from the prior) passes, the full-window fit (+403 %) not
+    assert override_check(G, NAMES, {"ua": 0.1452, "q0": 1.1022}, PRIOR) == []
+    (reason,) = override_check(G, NAMES, {"ua": 0.1945, "q0": 1.5854}, PRIOR)
+    assert reason.startswith("q0 1.585 is +403% from the prior") and "override limit" in reason
+    assert override_check(replace(G, max_override_deviation=0), NAMES, {"q0": 9.0}, PRIOR) == []
+
+
+def test_the_free_rise_is_q0_over_ua():
+    assert shadow.free_rise_k(PRIOR) == pytest.approx(3.987, abs=1e-3)
+    assert shadow.free_rise_k({"ua": 0.1945, "q0": 1.5854}) == pytest.approx(8.151, abs=1e-3)
+    assert shadow.free_rise_k({"ua": 0.0, "q0": 1.0}) is None
+    assert shadow.free_rise_k({}) is None
 
 
 # ---------------------------------------------------------------------------
@@ -204,10 +274,61 @@ def test_a_candidate_the_held_out_days_confirm_is_accepted_outside_the_bounds(tm
     held = job.model["guard_holdout"]
     assert held["reasons"] and held["days"] == 4 and held["last"] < TODAY.isoformat()
     assert held["gain"] >= 0.2 and held["origins"] >= 10 and set(held["params"]) == {"ua", "q0"}
+    # the fit the check scored is shipped, not the full-window fit
+    assert held["choice"] == "joint" and held["shipped"] == "tested"
+    assert {n: job.model["params"][n] for n in ("ua", "q0")} == held["params"]
+    assert held["full_window_params"] != held["params"]
+    assert job.model["model_hash"] == shadow.model_hash(job.prior.prior_id, job.model["params"])
     (rec,) = _records(tmp_path, "climate_models")
     assert rec["guard_holdout"] == held
+    assert rec["free_rise_k"] == shadow.free_rise_k(job.model["params"])
     assert _records(tmp_path, "climate_refit_rejections") == []
     assert _counted(job, "holdout_accepted") == 1.0 and _counted(job, "refitted") == 1.0
+    snap = job.snapshot()
+    assert snap["model_free_rise_k"] == rec["free_rise_k"]
+    assert snap["model_params"] == {n: job.model["params"][n] for n in ("ua", "q0")}
+
+
+def test_the_full_window_fit_is_shipped_with_ship_tested_off(tmp_path):
+    job = _guarded_job(tmp_path, holdout_days=4, min_holdout_origins=10, ship_tested=False)
+    job._maybe_refit(_refit_data(), TODAY, T0)
+    held = job.model["guard_holdout"]
+    assert held["shipped"] == "full_window"
+    assert {n: job.model["params"][n] for n in ("ua", "q0")} == held["full_window_params"]
+
+
+def test_the_ua_held_fit_is_shipped_when_the_joint_move_does_not_beat_it(tmp_path):
+    job = _guarded_job(tmp_path, holdout_days=4, min_holdout_origins=10, joint_margin=0.9)
+    kept_ua = job.model["params"]["ua"]
+    job._maybe_refit(_refit_data(), TODAY, T0)
+    held = job.model["guard_holdout"]
+    assert held["choice"] == "held_ua" and held["shipped"] == "tested"
+    assert job.model["params"]["ua"] == kept_ua
+    assert job.model["params"]["q0"] == held["held_ua"]["params"]["q0"]
+    assert held["held_ua"]["gain"] >= 0.2
+
+
+def test_an_override_past_the_outer_cap_stays_rejected(tmp_path):
+    # the synthetic house's tested fit is q0 -93 % from the season prior
+    job = _guarded_job(tmp_path, holdout_days=4, min_holdout_origins=10, max_override_deviation=0.5)
+    job._maybe_refit(_refit_data(), TODAY, T0)
+    assert job.model["model_hash"] == "old"
+    (rec,) = _records(tmp_path, "climate_refit_rejections")
+    assert any("override limit" in r for r in rec["reasons"])
+    assert rec["holdout"]["gain"] >= 0.2
+    assert _counted(job, "rejected") == 1.0 and _counted(job, "holdout_accepted") == 0.0
+
+
+def test_the_model_in_force_is_exported(tmp_path):
+    job = _guarded_job(tmp_path)
+    fams = {f.name: f for f in _climate_families(job.snapshot())}
+    param = fams["battery_optimizer_climate_shadow_model_parameter"]
+    assert {s.labels["name"]: s.value for s in param.samples} == {
+        "ua": SEASON["ua"],
+        "q0": SEASON["q0"],
+    }
+    (rise,) = fams["battery_optimizer_climate_shadow_model_free_rise_kelvin"].samples
+    assert rise.value == shadow.free_rise_k(SEASON)
 
 
 def test_a_candidate_the_held_out_days_do_not_confirm_stays_rejected(tmp_path):

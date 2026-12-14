@@ -915,6 +915,18 @@ def _climate_families(c: dict[str, Any]) -> Iterable[Metric]:
     for r in CLIMATE_REGIMES:
         regime.add_metric([r], 1.0 if r == current else 0.0)
     yield regime
+    param = family("model_parameter", "Re-estimated parameter of the model in force", ["name"])
+    for key, value in (c.get("model_params") or {}).items():
+        param.add_metric([key], float(value))
+    yield param
+    rise = family(
+        "model_free_rise_kelvin",
+        "q0 / ua of the model in force: K the internal gains alone hold the house above outdoor",
+        [],
+    )
+    if c.get("model_free_rise_k") is not None:
+        rise.add_metric([], float(c["model_free_rise_k"]))
+    yield rise
     queue = family("scoring_queue", "Decisions waiting for their horizon to be observed", [])
     queue.add_metric([], float(c.get("queue") or 0))
     yield queue

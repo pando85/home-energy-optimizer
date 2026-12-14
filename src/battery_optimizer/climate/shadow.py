@@ -588,6 +588,16 @@ def model_hash(prior_id: str, params: Mapping[str, float]) -> str:
     return hashlib.sha256(_canonical(payload)).hexdigest()[:16]
 
 
+def free_rise_k(params: Mapping[str, float]) -> float | None:
+    """``q0 / ua``: how far (K) the internal gains alone hold the house above outdoor with no
+    heating and no sun, the one figure of the flat ``ua``/``q0`` valley that moves when a refit
+    slides along it (``None`` without both)."""
+    ua, q0 = params.get("ua"), params.get("q0")
+    if ua is None or q0 is None or float(ua) <= 0:
+        return None
+    return round(float(q0) / float(ua), 3)
+
+
 def refit_window(
     d: ClimateData, cfg: MpcConfig, today: date, skip_days: Collection[date] = ()
 ) -> tuple[np.ndarray, list[date]]:
@@ -709,12 +719,18 @@ def holdout_check(
     *,
     holdout_days: int,
     skip_days: Collection[date] = (),
+    hold_ua: bool = False,
 ) -> dict[str, Any]:
     """The refit guard's held-out check (ADR-0010 amendment 2026-12-10): the last *holdout_days*
     valid days of the refit window at *today* are left out, the window's rest is refitted, and that
     fit and the *kept* parameters are scored on the held-out days (:func:`open_loop_rmse`).  A
     candidate that only moves along the flat ``ua``/``q0`` valley predicts unseen days no better
-    than *kept*; one that tracks a real change does.  ``gain`` is ``1 - rmse / kept_rmse``."""
+    than *kept*; one that tracks a real change does.  ``gain`` is ``1 - rmse / kept_rmse``.
+
+    With *hold_ua* (amendment 2026-12-14) the same days also score a fit of the other re-estimated
+    parameters with ``ua`` held at *kept*'s (``held_ua``: its parameters, RMSE and gain over *kept*)
+    and ``gain_over_held_ua`` is the joint fit's gain over it: a joint move along the valley is
+    worth shipping only when it beats the gains refitted alone."""
     hour_frac, weekend = b2d.slot_calendar(d)
     diurnal = b2d.diurnal_matrix(hour_frac, weekend, cfg.model.diurnal_harmonics)
     w = observer_inputs(d, diurnal)
@@ -741,6 +757,22 @@ def holdout_check(
     }
     if math.isfinite(rmse) and math.isfinite(kept_rmse) and kept_rmse > 0:
         out["gain"] = round(1.0 - rmse / kept_rmse, 4)
+    names = tuple(n for n in fitted["reestimated"] if n != "ua")
+    if hold_ua and "ua" in fitted["reestimated"] and names:
+        train, _ = refit_window(d, cfg, today, set(skip_days) | set(labels))
+        base = {**sp.prior.params, "ua": float(kept["ua"])}
+        alt, ok = b2d.reestimate(d, w, base, d.day_mask(train), names, sp.prior.n_diurnal)
+        if ok:
+            alt_rmse, _ = open_loop_rmse(sp, d, alt, slots, w=w, diurnal=diurnal)
+            held: dict[str, Any] = {
+                "params": {n: alt[n] for n in fitted["reestimated"]},
+                "rmse_k": round(alt_rmse, 4),
+            }
+            if math.isfinite(alt_rmse) and math.isfinite(kept_rmse) and kept_rmse > 0:
+                held["gain"] = round(1.0 - alt_rmse / kept_rmse, 4)
+            out["held_ua"] = held
+            if math.isfinite(rmse) and math.isfinite(alt_rmse) and alt_rmse > 0:
+                out["gain_over_held_ua"] = round(1.0 - rmse / alt_rmse, 4)
     return out
 
 
