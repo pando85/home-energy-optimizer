@@ -733,6 +733,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cshadow.add_argument("--format", choices=("md", "json"), default="md")
 
+    # -- climate-regime-report --------------------------------------------
+    p_regime = subs.add_parser(
+        "climate-regime-report",
+        help="Preregistered section-B comparison of the comfort controller's regime against S3",
+    )
+    _add_common(p_regime)
+    p_regime.add_argument(
+        "--baseline-feature-set",
+        required=True,
+        help="Climate feature set id (or prefix) holding the S3 winter (the legacy baseline)",
+    )
+    p_regime.add_argument(
+        "--service-config",
+        default=None,
+        help="Service YAML: go_live, the climate config, Prometheus (default as for serve)",
+    )
+    _add_overrides_option(p_regime)
+    p_regime.add_argument(
+        "--go-live", default=None, help="Go-live date (default: climate_shadow.go_live)"
+    )
+    p_regime.add_argument(
+        "--until", default=None, help="Window end, exclusive local date (default: today)"
+    )
+    p_regime.add_argument("--format", choices=("md", "json"), default="md")
+
     # -- mirror (deferred) ------------------------------------------------
     p_mirror = subs.add_parser("mirror", help="Mirror dataset to SQL (deferred in Phase 1)")
     _add_common(p_mirror)
@@ -1773,16 +1798,8 @@ def cmd_climate_shadow_report(args: argparse.Namespace) -> int:
             except MpcConfigError as exc:
                 print(f"climate-shadow-report: {exc}; pass --mpc-config-sha256", file=sys.stderr)
                 return 1
-    # vacation days are left out of every score (preregistration, declared deviation 2); a later
-    # record of a window (its close at a cancel or change) replaces the earlier one
-    windows: dict[datetime, datetime] = {}
-    for rec in sorted(
-        read_records(root, "climate_vacations", since, until), key=lambda r: r.get("written_at", "")
-    ):
-        try:
-            windows[datetime.fromisoformat(rec["start"])] = datetime.fromisoformat(rec["end"])
-        except KeyError, TypeError, ValueError:
-            continue
+    # vacation days are left out of every score (preregistration, declared deviation 2)
+    windows = _vacation_windows(root, since, until)
     tz = ZoneInfo(load_climate_config(config_paths(config)[0]).timezone)
     report = evaluate(
         scores,
@@ -1796,6 +1813,172 @@ def cmd_climate_shadow_report(args: argparse.Namespace) -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         print(render_markdown(report))
+    return 0
+
+
+def _vacation_windows(root: Path, since: datetime, until: datetime) -> dict[datetime, datetime]:
+    """The recorded vacation windows ``start -> end``: a later record of a window (its close at a
+    cancel or change) replaces the earlier one."""
+    from battery_optimizer.service.climate_shadow import read_records
+
+    windows: dict[datetime, datetime] = {}
+    for rec in sorted(
+        read_records(root, "climate_vacations", since, until), key=lambda r: r.get("written_at", "")
+    ):
+        try:
+            windows[datetime.fromisoformat(rec["start"])] = datetime.fromisoformat(rec["end"])
+        except KeyError, TypeError, ValueError:
+            continue
+    return windows
+
+
+def cmd_climate_regime_report(args: argparse.Namespace) -> int:
+    """Section B of the climate preregistration: the new regime against the S3 baseline.
+
+    The S3 days come from the stored climate feature set, the new regime's from Prometheus (read
+    only); the report is written to ``<data_dir>/analysis/v1/climate-regime/`` (private figures:
+    it stays in the data dir) and printed."""
+    from datetime import date, time
+    from zoneinfo import ZoneInfo
+
+    from battery_optimizer.climate import hp_telemetry, regime_gate, shadow
+    from battery_optimizer.climate.config import load_climate_config
+    from battery_optimizer.climate.data import (
+        SITE_FILE,
+        ClimateDataError,
+        load_climate_data,
+        load_site,
+    )
+    from battery_optimizer.climate.shadow_gates import vacation_days
+    from battery_optimizer.extract_prom import ENTITY_SPECS
+    from battery_optimizer.features import CLIMATE_SIGNALS, json_bytes, slot_edges_us
+    from battery_optimizer.paths import resolve_data_dir, write_part_atomic
+    from battery_optimizer.service.climate_shadow import (
+        RECORDS_SINCE,
+        PrometheusClimateSamples,
+        config_paths,
+        read_records,
+    )
+    from battery_optimizer.service.config import (
+        load_service_config,
+        resolve_overrides_path,
+        resolve_service_config_path,
+    )
+
+    config = load_service_config(
+        resolve_service_config_path(args.service_config),
+        resolve_overrides_path(args.service_config_overrides),
+    )
+    go_live = date.fromisoformat(args.go_live) if args.go_live else config.climate_shadow.go_live
+    if go_live is None:
+        print("climate-regime-report: no go-live: pass --go-live or set climate_shadow.go_live")
+        return 1
+    if not config.prometheus.url:
+        print("climate-regime-report: BATTERY_OPTIMIZER_PROMETHEUS_URL is not set", file=sys.stderr)
+        return 1
+    root = resolve_data_dir(args.data_dir)
+    ccfg = load_climate_config(config_paths(config)[0])
+    tz = ZoneInfo(ccfg.timezone)
+    try:
+        base = load_climate_data(ccfg, feature_set=args.baseline_feature_set, data_dir=str(root))
+    except ClimateDataError as exc:
+        print(f"climate-regime-report: {exc}", file=sys.stderr)
+        return 1
+    legacy = [
+        row
+        for row, season in zip(regime_gate.day_rows(base), base.day_season, strict=True)
+        if season == "S3"
+    ]
+
+    until = date.fromisoformat(args.until) if args.until else datetime.now(tz).date()
+    first = go_live + timedelta(days=regime_gate.SETTLING_DAYS)
+    last = min(until, regime_gate.SEASON_END + timedelta(days=1))
+    new: list[regime_gate.DayRow] = []
+    changes: list[dict[str, Any]] = []
+    start = datetime.combine(first, time(), tzinfo=tz).astimezone(UTC)
+    end = datetime.combine(last, time(), tzinfo=tz).astimezone(UTC)
+    if end > start:
+        tele = config.climate_shadow.heat_pump_telemetry
+        sources = shadow.live_sources(None, tele)
+        extra = {
+            s.alias: s for s in CLIMATE_SIGNALS if s.alias in ("tank_temp", "compressor_starts")
+        }
+        for sig in extra.values():
+            sources[sig.source] = (sig.entity, ENTITY_SPECS[sig.extract_key].metric)
+        tank = extra["tank_temp"]
+        heaters = {
+            "dhw_heater_hours": "sensor.aquarea_dhw_heater_operating_hours",
+            "room_heater_hours": "sensor.aquarea_room_heater_operating_hours",
+        }
+        for key, entity in heaters.items():
+            sources[key] = (entity, "hass_sensor_unit_h")
+        fetch = PrometheusClimateSamples(
+            base_url=config.prometheus.url,
+            timeout_s=config.prometheus.timeout_s,
+            sources=sources,
+            window=end - start + timedelta(days=1),
+        )
+        series = fetch(end)
+        stale = hp_telemetry.stale(
+            hp_telemetry.slot_age_s(series, tele, slot_edges_us(start, end)), tele
+        )
+        d = shadow.build_live_data(
+            series,
+            start=start,
+            end=end,
+            config=ccfg,
+            site=load_site(root / SITE_FILE),
+            stale=stale,
+        )
+        # the outdoor sensor is unknown while the compressor runs: as the shadow does, those
+        # slots read the archived forecast (S3's feature set fills them from the station)
+        rule = config.climate_shadow.outdoor_fill
+        if rule.enabled:
+            max_age = timedelta(minutes=config.climate_shadow.forecast_max_age_minutes)
+            entity = config.archive.weather_forecast.entity_id
+            records = [
+                r
+                for r in read_records(root, "weather_forecasts", start - max_age, end)
+                if r.get("entity_id") == entity
+            ]
+            nowcast = shadow.nowcast_outdoor(
+                records, d.starts_us, max_age_hours=max_age.total_seconds() / 3600
+            )
+            d, _info = shadow.fill_outdoor(
+                d,
+                nowcast,
+                upto=d.n,
+                offset_days=rule.offset_days,
+                min_offset_slots=rule.min_offset_slots,
+            )
+        new = regime_gate.day_rows(
+            d,
+            helpers=series,
+            tank_max_c=regime_gate.daily_max(series.get(tank.source), d),
+            dhw_heater_h=regime_gate.daily_increase(series.get("dhw_heater_hours"), d),
+            room_heater_h=regime_gate.daily_increase(series.get("room_heater_hours"), d),
+        )
+        changes = regime_gate.helper_changes(series, start, end)
+    since = datetime.combine(RECORDS_SINCE, datetime.min.time(), tzinfo=UTC)
+    windows = _vacation_windows(root, since, max(end, since))
+    report = regime_gate.evaluate(
+        legacy,
+        new,
+        go_live=go_live,
+        vacation_days=vacation_days(windows.items(), tz),
+        changes=changes,
+    )
+    report["baseline_feature_set"] = base.feature_set_id
+    body = json_bytes(report)
+    digest = hashlib.sha256(body).hexdigest()[:12]
+    out_dir = root / "analysis" / "v1" / "climate-regime" / f"{go_live}_{last}-{digest}"
+    write_part_atomic(out_dir / "report.json", body)
+    write_part_atomic(out_dir / "report.md", regime_gate.render_markdown(report).encode("utf-8"))
+    if args.format == "json":
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(regime_gate.render_markdown(report))
+    print(f"climate-regime-report: written to {out_dir}", file=sys.stderr)
     return 0
 
 
@@ -1830,6 +2013,7 @@ _HANDLERS = {
     "service-config": cmd_service_config,
     "shadow-report": cmd_shadow_report,
     "climate-shadow-report": cmd_climate_shadow_report,
+    "climate-regime-report": cmd_climate_regime_report,
     "mirror": cmd_mirror,
 }
 

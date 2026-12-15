@@ -170,8 +170,8 @@ the matcher `entity=~"climate.thermostat_(bedroom|hall_kitchen|office_t)"`. Dash
 | Backup heater minutes outside defrost (target 0 a day; early November 2026: 0 outside defrost, 6 to 8 min a day inside it) | `sum_over_time(((max(hass_binary_sensor_state{entity=~"binary_sensor.aquarea_(internal\|external)_heater_state"}) > bool 0) * on() (1 - max(hass_binary_sensor_state{entity="binary_sensor.aquarea_defrost_active"})))[24h:1m])`; dashboard panel `Heater minutes outside defrost`; the homelab alert `HeatPumpHeaterOutsideDefrost` fires on heater on and defrost off for 5 minutes (decision in the heater facts above) |
 | Tank never above 50 degC | `max_over_time(max(hass_sensor_unit_celsius{entity="sensor.aquarea_tank_temperature"})[1d:5m])` |
 
-Not yet measured: the share of hot-water energy inside the scheduled window (the window is not a metric), the
-band-matched comparison with the S3 baseline (offline only), and what the controller decided and why (planned
+Not yet measured: the share of hot-water energy inside the scheduled window (the window is not a metric;
+section B reports it not evaluable, declared deviation 9), and what the controller decided and why (planned
 hours, the mode it commanded): the legacy rule exports only the helpers above and the successor is not built.
 
 ## Status

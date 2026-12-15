@@ -23,6 +23,7 @@ The modules that have no CLI surface are described in [Architecture](architectur
 | `serve`        | **functional** | Resident service: shadow by default (read-only HA/Prometheus, live MPC, intents recorded never sent); `dry_run`/`live` actuator behind `mode:` ([docs](service.md)) |
 | `shadow-report`| **functional** | Shadow plans vs native battery behaviour: coverage, energy, cost, SOC violations |
 | `climate-shadow-report` | **functional** | Private: the preregistered section-A gates of the climate shadow (B2) from the store |
+| `climate-regime-report` | **functional** | Private: the preregistered section-B comparison of the comfort controller's regime against S3 |
 | `mirror`       | deferred     | Deferred — not implemented in Phase 1          |
 
 ## `extract`
@@ -536,7 +537,7 @@ battery-optimizer service-config [--service-config <yaml>] [--overrides <yaml>]
 
 `--overrides` is also spelled `--service-config-overrides` (default `$BATTERY_OPTIMIZER_SERVICE_CONFIG_OVERRIDES`).
 Semantics: [Service config overrides](configuration.md#service-config-overrides). `serve`, `shadow-report` and
-`climate-shadow-report` take `--service-config-overrides` too.
+`climate-shadow-report` and `climate-regime-report` take `--service-config-overrides` too.
 
 ## `climate-shadow-report`
 
@@ -558,6 +559,30 @@ FAIL / UNDETERMINED (fewer than 6 weeks of valid heating days is UNDETERMINED), 
 skill and bias at 1, 6, 12 and 24 h, the daily heat MdAPE, solver statistics, the top-offset share and the
 descriptive plan-over-rule electricity ratio. The figures are private: keep the output with the data.
 Exit code 0; a malformed service config is an error.
+
+## `climate-regime-report`
+
+Section B of the [climate preregistration](planning/climate-preregistration-2026-27.md#3-b-comfort-controller-beforeafter-design-section-12):
+the comfort controller's new regime (go-live plus 7 days through 2027-03-31) against the S3 winter. The S3 days
+come from a stored climate feature set; the new regime's are read from Prometheus (read only, as `serve` reads
+them: the heat-pump telemetry freshness mask, the outdoor gaps of compressor runs filled from the archived
+forecasts, the comfort helpers in effect at each slot, the tank sensor and the heater operating-hour counters).
+The recorded vacation days, Leave day to Return day inclusive, are left out (declared deviation 2) and listed.
+
+```bash
+battery-optimizer climate-regime-report --baseline-feature-set <S3 feature set id> \
+    [--data-dir <store>] [--service-config <yaml>] [--service-config-overrides <yaml>] \
+    [--go-live YYYY-MM-DD] [--until YYYY-MM-DD] [--format md|json]
+```
+
+`--go-live` defaults to `climate_shadow.go_live` (without either, exit 1); `--until` is the exclusive local end
+(default today); `BATTERY_OPTIMIZER_PROMETHEUS_URL` is required. Output: the verdict (GO / NO-GO /
+UNDETERMINED; fewer than 4 weeks of valid heating days is UNDETERMINED and the values are marked provisional),
+each criterion with value, threshold and status, the band table of kWh per degree-day, per-room comfort shares
+against the helpers and against the defaults, the helper changes in the window and the room heater hours.
+The share of hot-water energy in a scheduled window is NOT_EVALUABLE (declared deviation 9). The report is
+written to `<data_dir>/analysis/v1/climate-regime/<go-live>_<until>-<hash>/` and printed; the figures are
+private: keep them with the data.
 
 ## `mirror`
 
