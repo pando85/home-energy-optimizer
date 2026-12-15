@@ -196,6 +196,10 @@ Two more keys of `climate_shadow` (live decision only; [ADR-0010 amendment 2026-
 | `outdoor_fill.enabled` | `true` | Unknown outdoor slots of the live history (a compressor run longer than 6 h, the run in progress) read the archived forecast plus the sensor's offset to it instead of the last valid reading held ([outdoor-temperature](components/outdoor-temperature.md#live-forecast-fill-2026-12-10)); needs `archive.weather_forecast` |
 | `outdoor_fill.offset_days` | `7` (1 to 28) | Days before the decision whose valid, not interpolated sensor slots give the median sensor-minus-forecast offset |
 | `outdoor_fill.min_offset_slots` | `24` (at least 1) | Fewest such slots; with fewer nothing is filled (the last reading is held) |
+| `cop_refit.enabled` | `true` | The weekly refit also refits the COP lift table on the live window and the plan prices its electricity with it ([cop-model](components/cop-model.md#live-refit-of-the-lift-table-2026-12-15)); `false` plans with the prior's table |
+| `cop_refit.min_hours` | `100` (at least 1) | Fewest eligible hours in lift bins of 10 hours or more; with fewer the prior's table stays |
+| `cop_refit.min_bins` | `3` (at least 2) | Fewest such bins |
+| `cop_refit.monotone` | `true` | COP made non-increasing in the lift (pool adjacent violators) |
 | `heat_pump_telemetry.enabled` | `true` | `false`: the heat-pump inputs are used however old they are |
 | `heat_pump_telemetry.max_age_minutes` | `30` (15 to 360) | A slot whose newest `last_updated` among `entities` is older than this at its end has every heat-pump input of the decision unknown |
 | `heat_pump_telemetry.entities` | the water circuit (`sensor.aquarea_outlet_temperature`, `_inlet_temperature`, `_pump_flow`, `_outside_ambient_temperature`) and the bridge's power topics (`sensor.aquarea_heat_power_consumed`, `_heat_power_produced`, `_dhw_power_consumed`) | Read from Prometheus `hass_last_updated_time_seconds`; keep sensors that are re-stamped while the bridge runs even when the unit idles (the water circuit alone goes up to 2.4 h without an update) |

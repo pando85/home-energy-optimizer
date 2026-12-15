@@ -227,3 +227,7 @@ Since 2026-11-18 about 14:28 local its plan is executed: the optimizer's climate
 Z1 water target (`climate_actuation.mode: live`, owner approval, [regime log](regime-log.md),
 [ADR-0009](../adr/0009-live-climate-control.md)), so the legacy heat law, offsets and COP it was calibrated on no longer
 hold. The 28-day settling clock runs until 2026-12-16; the legacy window of the preregistration closes at the switch.
+2026-12-15: the plan's COP lift table is refitted weekly on the live window (`climate_shadow.cop_refit`,
+[cop-model](cop-model.md#live-refit-of-the-lift-table-2026-12-15)); the prior's S3 table predicted the
+plan's electricity 5.7 % high and about twice as steep in the lift as measured, so the plan priced raising
+the water (a warm-up at a higher offset) as costlier than it is.

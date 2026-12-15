@@ -473,6 +473,80 @@ def fit_lift_table(rows: HourlyRows, bin_k: float) -> tuple[tuple[float, float, 
     return _bin_table(rows.t_flow - rows.t_out, rows, bin_k, "lift")
 
 
+def _non_increasing(
+    bins: Sequence[tuple[float, float, float, int]],
+) -> tuple[tuple[float, float, int], ...]:
+    """Pool adjacent violators: ``(lower edge, Q, E, hours)`` per bin, ascending, to a lift table
+    whose COP never rises with the lift.  A pooled block's COP is its pooled ``Q / E``; every bin
+    keeps its own row (edge and hours) so the lookup grid does not change."""
+    blocks: list[list[Any]] = []  # [q, e, [bin indices]]
+    for i, (_lo, q, e, _n) in enumerate(bins):
+        blocks.append([q, e, [i]])
+        while len(blocks) > 1 and blocks[-1][0] / blocks[-1][1] > blocks[-2][0] / blocks[-2][1]:
+            q2, e2, idx2 = blocks.pop()
+            blocks[-1][0] += q2
+            blocks[-1][1] += e2
+            blocks[-1][2].extend(idx2)
+    cop_of = {i: q / e for q, e, idx in blocks for i in idx}
+    return tuple((float(lo), float(cop_of[i]), int(n)) for i, (lo, _q, _e, n) in enumerate(bins))
+
+
+def refit_lift_table(
+    base: CopModel,
+    rows: HourlyRows,
+    *,
+    min_hours: int,
+    min_bins: int,
+    monotone: bool = True,
+    source: str = "live",
+) -> tuple[CopModel | None, dict[str, Any]]:
+    """The lift table of *base* refitted on *rows* (the live window's eligible hours).
+
+    Bins need :data:`MIN_BIN_ROWS` hours as in :func:`fit_lift_table`; the refit is refused
+    (``None`` and a ``reason``) when the populated bins hold fewer than *min_hours* hours, fewer
+    than *min_bins* bins are populated, or *base* does not use the lift table.  With *monotone* the
+    COP is made non-increasing in the lift (:func:`_non_increasing`): a plan never gains by
+    raising the water temperature.  The info dict gives the hours, the bins and the electricity
+    ratio of *base* and of the refitted table over *rows* (predicted / measured)."""
+    info: dict[str, Any] = {"hours": rows.n, "bins": 0, "reason": None}
+    lift = rows.t_flow - rows.t_out
+    measured = float(rows.e.sum())
+    if base.lift_table and rows.n and measured > 0.0:
+        info["base_ratio"] = round(
+            float(base.predict_lift_table(rows.q, rows.t_flow, rows.t_out).sum()) / measured, 4
+        )
+    if base.selected != "lift_table":
+        return None, {**info, "reason": "base_not_lift_table"}
+    bin_k = float(base.lift_bin_k)
+    lower = np.floor(lift / bin_k) * bin_k
+    bins = []
+    for lo in np.unique(lower):
+        sel = lower == lo
+        n = int(sel.sum())
+        if n >= MIN_BIN_ROWS:
+            bins.append((float(lo), float(rows.q[sel].sum()), float(rows.e[sel].sum()), n))
+    used = sum(b[3] for b in bins)
+    info.update(bins=len(bins), binned_hours=used)
+    if used < min_hours:
+        return None, {**info, "reason": "too_few_hours"}
+    if len(bins) < min_bins:
+        return None, {**info, "reason": "too_few_bins"}
+    table = _non_increasing(bins) if monotone else tuple((lo, q / e, n) for lo, q, e, n in bins)
+    model = CopModel(
+        **{
+            **base.__dict__,
+            "lift_table": table,
+            "train_seasons": (source,),
+            "n_train_rows": used,
+            "feature_set_id": source,
+        }
+    )
+    info["ratio"] = round(
+        float(model.predict_lift_table(rows.q, rows.t_flow, rows.t_out).sum()) / measured, 4
+    )
+    return model, info
+
+
 def _record(
     rows: HourlyRows,
     config: ClimateConfig,

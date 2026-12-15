@@ -58,6 +58,7 @@ from battery_optimizer.climate import (
     walls,
 )
 from battery_optimizer.climate.config import ClimateConfig, load_climate_config
+from battery_optimizer.climate.cop import CopError, CopModel
 from battery_optimizer.climate.data import SITE_FILE, Site, load_site
 from battery_optimizer.climate.mpc import PlanSettings
 from battery_optimizer.climate.mpc_config import MpcConfig, load_mpc_config
@@ -307,9 +308,17 @@ class ClimateShadowJob:
             # depend on the MPC config, and refitting at once would only repeat the weekly step
             # off its schedule (ADR-0010); the next refit follows the usual schedule
             models = [m for m in every if m.get("prior_id") == self.prior.prior_id]
-        self.model = max(models, key=lambda m: m["valid_from"]) if models else None
-        if self.model is not None and self.model.get("written_at"):
-            self.refit_at = datetime.fromisoformat(self.model["written_at"])
+        # a COP backfill re-records the model in force with the same valid_from: the newest wins
+        self.model = (
+            max(models, key=lambda m: (m["valid_from"], m.get("written_at") or ""))
+            if models
+            else None
+        )
+        refit_at = (self.model or {}).get("refit_written_at") or (self.model or {}).get(
+            "written_at"
+        )
+        if refit_at:
+            self.refit_at = datetime.fromisoformat(refit_at)
         self.scores = list(iter_records(self.data_dir, "climate_scores", since, until))
         scored = {s["t0"] for s in self.scores if self._own(s)}
         for rec in iter_records(self.data_dir, "climate_days", since, until):
@@ -469,6 +478,7 @@ class ClimateShadowJob:
             today = local_date(t0, self.tz)
             self._maybe_refit(d, today, now, inputs.vacation)
             assert self.model is not None
+            cop_model, cop_source = self.cop_in_force()
             d_in = d  # the decision's inputs; scoring, refit and day records read the raw ``d``
             source, stale = series, None
             rule = self.settings.room_spike_guard
@@ -499,7 +509,9 @@ class ClimateShadowJob:
                 vacation_settings=self.settings.vacation,
                 min_observer_slots=self.settings.live_min_observer_slots,
                 vacation_model=self._walls(series, d_in, t0, inputs.vacation),
+                cop_model=cop_model,
             )
+            rec["cop_model"] = {"source": cop_source, "model_id": cop_model.model_id[:12]}
             if outdoor_fill is not None:
                 rec["outdoor_fill"] = outdoor_fill
         except Exception as exc:  # noqa: BLE001 - recorded, counted, retried next hour
@@ -782,6 +794,7 @@ class ClimateShadowJob:
             due = date.fromisoformat(self.model["valid_from"]) + timedelta(days=every)
             if today < due:
                 self.refit_paused = None
+                self._backfill_cop(d, today, now, skip)
                 return
             # an empty house has no occupancy gains: ua/q0 are refitted without the vacation days
             # (Leave day to Return day inclusive, plus the settling days after it), not paused for
@@ -820,6 +833,8 @@ class ClimateShadowJob:
         else:
             self.refit_rejected = None
         model["kind"] = "climate_model"
+        if self.settings.cop_refit.enabled:
+            model["cop"] = self._refit_cop(d, today, skip)
         model["free_rise_k"] = shadow.free_rise_k(model["params"])
         model["mpc_config_sha256"] = self.cfg.sha256
         model["climate_config_sha256"] = self.ccfg.sha256
@@ -830,6 +845,60 @@ class ClimateShadowJob:
             self.metrics.climate_refits.labels(
                 result="refitted" if model["refitted"] else "prior_kept"
             ).inc()
+
+    def _refit_cop(self, d, today: date, skip: Collection[date]) -> dict[str, Any]:
+        """The weekly live refit of the COP lift table (``cop_refit``); never raises."""
+        rule = self.settings.cop_refit
+        try:
+            out = shadow.refit_cop(
+                self.prior,
+                d,
+                self.ccfg,
+                self.cfg,
+                today,
+                skip_days=skip,
+                min_hours=rule.min_hours,
+                min_bins=rule.min_bins,
+                monotone=rule.monotone,
+            )
+        except Exception as exc:  # noqa: BLE001 - the prior's table stays
+            log.exception("climate COP refit at %s failed", today)
+            out = {"refitted": False, "reason": f"error: {type(exc).__name__}: {exc}"[:300]}
+        out["fitted_on"] = today.isoformat()
+        if out["refitted"]:
+            log.info(
+                "climate COP lift table refitted on %d hours in %d bins (prior ratio %s)",
+                out.get("binned_hours"),
+                out.get("bins"),
+                out.get("base_ratio"),
+            )
+        else:
+            log.info("climate COP refit kept the prior's table: %s", out.get("reason"))
+        return out
+
+    def _backfill_cop(self, d, today: date, now: datetime, skip: Collection[date]) -> None:
+        """A model in force without a COP refit (written before ``cop_refit`` or while it was off)
+        gets one now: the model is recorded again with it, its ``valid_from`` unchanged."""
+        if self.model is None or not self.settings.cop_refit.enabled or "cop" in self.model:
+            return
+        model = {k: v for k, v in self.model.items() if k not in ("written_at", "code_version")}
+        model["cop"] = self._refit_cop(d, today, skip)
+        model["refit_written_at"] = self.model.get("refit_written_at") or self.model.get(
+            "written_at"
+        )
+        self._write("climate_models", now, model)
+        self.model = model
+
+    def cop_in_force(self) -> tuple[CopModel, str]:
+        """``(model, source)``: the live refit of the model in force (``live``) when ``cop_refit``
+        is on and it refitted, else the prior's (``prior``)."""
+        cop_rec = (self.model or {}).get("cop") or {}
+        if self.settings.cop_refit.enabled and cop_rec.get("refitted"):
+            try:
+                return CopModel.from_dict(cop_rec["model"]), "live"
+            except CopError, KeyError, TypeError, ValueError:
+                log.exception("climate COP refit of %s unreadable", self.model.get("valid_from"))
+        return self.prior.cop_model, "prior"
 
     def _plausible(
         self, model: dict[str, Any], d, today: date, now: datetime, skip: Collection[date]
@@ -981,6 +1050,32 @@ class ClimateShadowJob:
         if self.metrics is not None:
             self.metrics.climate_scores.labels(result=result).inc()
 
+    def _cop_status(self) -> dict[str, Any]:
+        """The COP model the plan uses and the last live refit's outcome (``/status``)."""
+        model, source = self.cop_in_force()
+        rec = (self.model or {}).get("cop") or {}
+        return {
+            "source": source,
+            "model_id": model.model_id[:12],
+            "lift_bin_k": model.lift_bin_k,
+            "lift_table": [[lo, round(c, 3), n] for lo, c, n in model.lift_table],
+            "refit": {
+                k: rec.get(k)
+                for k in (
+                    "fitted_on",
+                    "refitted",
+                    "reason",
+                    "hours",
+                    "binned_hours",
+                    "bins",
+                    "base_ratio",
+                    "ratio",
+                )
+            }
+            if rec
+            else None,
+        }
+
     def snapshot(self) -> dict[str, Any]:
         """What ``/metrics`` and ``/status`` show (no household figure beyond model errors)."""
         last = dict(self.last)
@@ -1001,6 +1096,7 @@ class ClimateShadowJob:
             "refit_paused": self.refit_paused,
             "refit_window": (self.model or {}).get("window"),
             "refit_rejected": self.refit_rejected,
+            "cop": self._cop_status(),
             "heat_pump_telemetry_age_s": (self.heat_pump_telemetry or {}).get("age_s"),
             "walls": None
             if self.walls_prior is None

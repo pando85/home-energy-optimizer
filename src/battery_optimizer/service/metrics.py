@@ -927,6 +927,15 @@ def _climate_families(c: dict[str, Any]) -> Iterable[Metric]:
     if c.get("model_free_rise_k") is not None:
         rise.add_metric([], float(c["model_free_rise_k"]))
     yield rise
+    cop = c.get("cop") or {}
+    live = family("cop_live", "1 when the plan's COP lift table is the weekly live refit", [])
+    if cop:
+        live.add_metric([], 1.0 if cop.get("source") == "live" else 0.0)
+    yield live
+    lift = family("cop_lift_table", "COP of the lift table the plan uses, by bin", ["lift_k"])
+    for lo, value, _n in cop.get("lift_table") or ():
+        lift.add_metric([f"{lo:g}"], float(value))
+    yield lift
     queue = family("scoring_queue", "Decisions waiting for their horizon to be observed", [])
     queue.add_metric([], float(c.get("queue") or 0))
     yield queue

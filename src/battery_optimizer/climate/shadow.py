@@ -56,6 +56,7 @@ import numpy as np
 
 from battery_optimizer.climate import (
     b2d,
+    cop,
     fit,
     hp_telemetry,
     mpc_replay,
@@ -150,8 +151,10 @@ _LIVE_ALIASES = frozenset(
     {
         *(f"room_{r}_{k}" for r in DESIGN_ROOMS for k in ("temp", "setpoint")),
         "outdoor_temp",
+        "flow_temp",
         "flow_target_temp",
         "compressor_freq",
+        "compressor_starts",
         "hp_heat",
         "hp_heat_out",
         "hp_dhw",
@@ -659,6 +662,43 @@ def refit(
     }
 
 
+def refit_cop(
+    sp: ShadowPrior,
+    d: ClimateData,
+    ccfg: ClimateConfig,
+    cfg: MpcConfig,
+    today: date,
+    *,
+    skip_days: Collection[date] = (),
+    min_hours: int,
+    min_bins: int,
+    monotone: bool = True,
+) -> dict[str, Any]:
+    """The weekly COP step at *today*: the prior's lift table refitted on the eligible hours
+    (:func:`cop.hourly_rows`) of the same window as :func:`refit` (vacation days skipped), by
+    :func:`cop.refit_lift_table`.  ``refitted`` false (with a ``reason``) keeps the prior's
+    table; ``model`` is the refitted :class:`CopModel` as a dict."""
+    window, _skipped = refit_window(d, cfg, today, skip_days)
+    out: dict[str, Any] = {"refitted": False, "window_days": int(np.count_nonzero(window))}
+    try:
+        rows = cop.hourly_rows(d, ccfg)
+    except cop.CopError as exc:
+        return {**out, "reason": f"no_hours: {exc}"}
+    rows = rows.select(window[rows.day])
+    model, info = cop.refit_lift_table(
+        sp.cop_model, rows, min_hours=min_hours, min_bins=min_bins, monotone=monotone
+    )
+    out.update(info)
+    if model is not None:
+        out.update(
+            refitted=True,
+            model=model.to_dict(),
+            model_id=model.model_id[:12],
+            lift_table=[[lo, round(c, 3), n] for lo, c, n in model.lift_table],
+        )
+    return out
+
+
 #: Horizons (hours) of the refit guard's held-out check: the open-loop errors of all of them are
 #: pooled into one RMSE.
 HOLDOUT_HORIZONS_HOURS = (6, 12, 24)
@@ -1030,6 +1070,7 @@ def decide(
     vacation_settings: vacation.VacationSettings | None = None,
     min_observer_slots: int = WARMUP_SLOTS,
     vacation_model: VacationModel | None = None,
+    cop_model: CopModel | None = None,
 ) -> dict[str, Any]:
     """The decision record at *t0_at* (a slot start of *d*; *d* extends one horizon past it).
 
@@ -1054,7 +1095,12 @@ def decide(
     While a vacation is active the plan is made with the three-node model of *vacation_model*
     when ``vacation.model`` selects it (ADR-0011, :func:`planning_model`): its own observer state
     and inputs, the same MILP, comfort, horizon and valves.  ``origin`` stays the two-state
-    model's (the scoring and the gate read it); ``planning_model`` records which model planned."""
+    model's (the scoring and the gate read it); ``planning_model`` records which model planned.
+
+    *cop_model* replaces the prior's electricity model in the plan (the weekly live refit of its
+    lift table, :func:`refit_cop`); ``None`` plans with the prior's."""
+    if cop_model is not None:
+        sp = replace(sp, cop_model=cop_model)
     if not 1 <= min_observer_slots <= WARMUP_SLOTS:
         raise ValueError(f"min_observer_slots must be in 1 to {WARMUP_SLOTS}")
     base_cfg = live_config(cfg)
