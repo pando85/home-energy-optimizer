@@ -109,8 +109,9 @@ reading: it should move toward 1.0 with the live table).
 
 ## Status
 
-**live refit** (2026-12-15): the lift table the plan uses is refitted weekly on the live regime (above); the
-offline regression and the S2/S3 validation below stay a diagnostic baseline. Earlier status:
+**live refit** (2026-12-15, deployed with 0.25.0): the lift table the plan uses is refitted weekly on the live
+regime (above); the first refit, at the deploy, used 234 hours in 9 lift bins (12 to 28 K, COP 5.2 down to 3.8;
+window ratio 1.004 against 1.057 for the prior's table); the offline regression and the S2/S3 validation below stay a diagnostic baseline. Earlier status:
 **provisional, stale for the new regime** (2026-11-18: the optimizer writes water targets of 20 to 35 degC, outside the 26 to 28 degC it was trained on, and changes compressor behaviour; [regime log](regime-log.md)); (2026-10-30): daily MAPE about 7.7% passes, season error about 5.0% fails the 3% limit.
 Not accepted, not used live. It stays a diagnostic baseline until the water-temperature trial supplies
 a wider lift range.
