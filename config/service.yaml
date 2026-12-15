@@ -574,6 +574,17 @@ climate_shadow:
     enabled: true
     offset_days: 7
     min_offset_slots: 24
+  # Weekly live refit of the COP lift table (shadow.refit_cop, cop-model component page): the
+  # weekly ua/q0 refit also refits the prior's COP-by-lift table on the eligible heat-mode hours of
+  # the same window (vacation days skipped), COP made non-increasing in the lift, and the plan's
+  # electricity reads it.  Fewer than min_hours hours in bins of 10 hours or more, or fewer than
+  # min_bins such bins: the prior's table stays.  A model in force without one is backfilled at
+  # the next run.  The scoring keeps the prior's table.  Rollback: enabled: false.
+  cop_refit:
+    enabled: true
+    min_hours: 100
+    min_bins: 3
+    monotone: true
   # Freshness of the heat pump's telemetry (climate/hp_telemetry.py): where the newest HA
   # last_updated of these entities (Prometheus hass_last_updated_time_seconds) is older than
   # max_age_minutes (15 to 360) at a slot's end, every heat-pump input of the decision is unknown in

@@ -122,6 +122,8 @@ def test_the_job_runs_read_only_with_the_comfort_regime_and_the_dhw_plan(tmp_pat
     root = tmp_path / "data"
     (dec,) = iter_records(root, "climate_decisions", MIDNIGHT, RUN_AT + timedelta(hours=1))
     assert dec["regime"] == "comfort" and dec["regime_state"] == "on"
+    # the synthetic window is too thin for the live COP refit: the prior's table plans
+    assert dec["cop_model"] == {"source": "prior", "model_id": prior().cop_model.model_id[:12]}
     assert dec["inputs"]["dhw_source"] == "plan" and dec["inputs"]["dhw_slots"] == [8, 9, 10, 11]
     assert dec["inputs"]["weather"] == "forecast"
     # the newest forecast issued by t0 (23:00): the archive's own fetch at the run is later

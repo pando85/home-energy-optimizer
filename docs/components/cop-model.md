@@ -15,7 +15,40 @@ Owner: this repository (`climate/cop.py`, `hack/climate_cop.py`).
 - **Out:** `CopModel` (versioned, hashable; `predict_electricity`), `cop.json` / `cop.md` in the data directory.
 - **Consumers:** the legacy-replay electricity and cost criteria of [thermal-model](thermal-model.md);
   the heat-pump regime transfer of the [whole-system replay](system-replay-benchmark.md) uses measured
-  COP bands, not this model; the offline [climate-mpc](climate-mpc.md) refits its lift table. Nothing live.
+  COP bands, not this model; the [climate-mpc](climate-mpc.md) plans its electricity with the lift table (the
+  prior `2311c010392f`'s, S3-trained, since the live shadow started; from 2026-12-15 the weekly live refit below).
+
+## Live refit of the lift table (2026-12-15)
+
+The live plan prices each heating slot at the electricity of the lift table (`water - T_out`). The table
+in force until 2026-12-15 was the prior's, fitted on S3 (water 26 degC, legacy 10 to 15 h control). On the
+live regime (2026-11-18 to 12-14, vacation and the 12-04 firmware outage left out, 243 eligible hours,
+outdoor filled from the forecast archive) it predicted the plan's electricity 5.7 % high in all, with the
+wrong slope: about 5.7 at 12 to 16 K lift against 4.8 to 5.0 measured, and 3.6 to 3.8 at 22 to 26 K
+against 4.1 to 4.2 measured. A table fitted on the first half of that window predicted the second half
+within 2.2 % (ratio 0.978, daily MAPE 2.2 %; the prior: 1.067, 7.2 %).
+
+So the weekly ua/q0 refit now refits the lift table too (`shadow.refit_cop`, `cop.refit_lift_table`,
+`climate_shadow.cop_refit`, on by default; rollback `enabled: false`):
+
+- the eligible hours of `cop.hourly_rows` (heat mode, no hot water or cooling, every input known, heat at
+  least `cop.min_q_kwh`, COP in `cop.cop_range`) over the same 28-day window as the ua/q0 refit (vacation
+  days left out), measured flow temperature (live since this change: `flow_temp` and
+  `compressor_starts` are read with the other live signals);
+- 2 K lift bins of at least 10 hours as before, the COP made non-increasing in the lift by pooling
+  adjacent violators (`monotone`), so a plan never gains by raising the water;
+- at least 100 hours (`min_hours`) in at least 3 bins (`min_bins`), else the prior's table stays and the
+  record says why (`reason`); lifts outside the refitted table read the nearest bin, as before;
+- stored in the `climate_models` record (`cop`: the model, the bins, the hours, `base_ratio` and `ratio`,
+  the electricity predicted by the prior's and the refitted table over the window divided by the
+  measured); a model in force without one (written before) is backfilled at the next run, its
+  `valid_from` unchanged;
+- the plan reads it (`climate_decisions.cop_model`: `source` `live` or `prior`, `model_id`); the scoring of
+  the thermal model and the gate do not use the COP and are unchanged ([declared deviation 8](../planning/climate-preregistration-2026-27.md#6-declared-deviations-after-go-live)).
+
+On the window to 2026-12-15 (16 valid days, 209 hours in 8 bins) it gives 4.79 at 14 K, 4.66 at 18 to
+22 K, 4.14 at 22 to 26 K and 3.84 to 3.81 at 26 to 30 K; the window ratio goes from 1.053 to 0.999.
+Live: `/status` `climate_shadow.cop`, gauges `climate_shadow_cop_live` and `climate_shadow_cop_lift_table{lift_k}`.
 
 ## Calibrated on
 
@@ -67,12 +100,17 @@ Dashboard: `Climate: COP model` (uid `climate-cop`).
 | Starts and hours on (the `d` and `e` terms) | `sum(increase(hass_sensor_state{entity="sensor.aquarea_compressor_start_stop_counter"}[1d]))`; `sum(increase(hass_sensor_unit_hours{entity="sensor.aquarea_compressor_operating_hours"}[1d]))`; offline the fitted `d` and `e` against their plausible physical range in `cop.json` |
 | Heat and electricity per day | `sum(increase(...heat_energy_produced[1d]))` and `...consumed` (the model's inputs and output) |
 
-Not yet measured: the predicted COP or electricity live, hence the model error as a metric; the share of lifts
-that fall outside the table (nearest-bin reads, the page's warn above 10%) and the residual by bin. Both need
-the model run on live data, which nothing does; offline only.
+| Lift table the plan uses, and whether it is the live refit | `battery_optimizer_climate_shadow_cop_lift_table{lift_k}`, `battery_optimizer_climate_shadow_cop_live`; the weekly refit's window ratios in `/status` `climate_shadow.cop.refit` (`base_ratio`, `ratio`) |
+| Share of planned heating slots outside the table | `plan_lift_outside_table` in `climate_decisions` |
+
+Not yet measured: the model error of the plan's electricity as a metric (the battery load forecast's
+calibration factor, `battery_optimizer_load_forecast_heat_pump_plan_calibration_factor`, is the nearest live
+reading: it should move toward 1.0 with the live table).
 
 ## Status
 
+**live refit** (2026-12-15): the lift table the plan uses is refitted weekly on the live regime (above); the
+offline regression and the S2/S3 validation below stay a diagnostic baseline. Earlier status:
 **provisional, stale for the new regime** (2026-11-18: the optimizer writes water targets of 20 to 35 degC, outside the 26 to 28 degC it was trained on, and changes compressor behaviour; [regime log](regime-log.md)); (2026-10-30): daily MAPE about 7.7% passes, season error about 5.0% fails the 3% limit.
 Not accepted, not used live. It stays a diagnostic baseline until the water-temperature trial supplies
 a wider lift range.

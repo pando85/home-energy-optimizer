@@ -83,8 +83,11 @@ def house(start: datetime, end: datetime, *, price_entity: str = "sensor.esios_p
     room = 21.6 + 0.4 * np.sin(2 * np.pi * (hours - 9.0) / 24.0) + rng.normal(0, 0.03, t.size)
     values: dict[str, np.ndarray] = {
         "outdoor_temp": 6.0 + 3.0 * np.sin(2 * np.pi * (hours - 15.0) / 24.0),
+        "flow_temp": np.where(heating, 27.0, 24.0),
         "flow_target_temp": np.full(t.size, 27.0),
         "compressor_freq": np.where(heating, 40.0, 0.0),
+        # one start a day at 02:00 UTC (a counter)
+        "compressor_starts": 1000.0 + (t - 7200) // 86400,
         "hp_heat": np.where(space, 400.0, 0.0),
         "hp_heat_out": np.where(space, 1600.0, 0.0),
         "hp_dhw": np.where(dhw, 800.0, 0.0),

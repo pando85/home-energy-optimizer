@@ -408,6 +408,21 @@ class OutdoorFill:
 
 
 @dataclass(frozen=True)
+class CopRefit:
+    """``climate_shadow.cop_refit``: the weekly refit refits the COP lift table on the live window
+    too (``shadow.refit_cop``) and the plan uses it; on by default, ``false`` plans with the
+    prior's table again."""
+
+    enabled: bool = True
+    #: Fewest eligible hours in the populated lift bins; with fewer the prior's table stays.
+    min_hours: int = 100
+    #: Fewest populated lift bins (10 hours each); with fewer the prior's table stays.
+    min_bins: int = 3
+    #: COP made non-increasing in the lift (pool adjacent violators).
+    monotone: bool = True
+
+
+@dataclass(frozen=True)
 class ClimateShadowSettings:
     """Live shadow of the thermal model and the comfort MPC (track B2); reads only.
 
@@ -451,6 +466,8 @@ class ClimateShadowSettings:
     refit_guard: RefitGuard = field(default_factory=RefitGuard)
     #: Forecast fill of the unknown outdoor slots of the live history; off by default.
     outdoor_fill: OutdoorFill = field(default_factory=OutdoorFill)
+    #: Weekly live refit of the COP lift table the plan uses; on by default.
+    cop_refit: CopRefit = field(default_factory=CopRefit)
 
     def entities(self) -> tuple[str, ...]:
         return tuple(
@@ -1276,8 +1293,10 @@ _CLIMATE_SHADOW_KEYS = (
     "heat_pump_telemetry",
     "refit_guard",
     "outdoor_fill",
+    "cop_refit",
 )
 _OUTDOOR_FILL_KEYS = ("enabled", "offset_days", "min_offset_slots")
+_COP_REFIT_KEYS = ("enabled", "min_hours", "min_bins", "monotone")
 _REFIT_GUARD_KEYS = (
     "enabled",
     "max_change",
@@ -1357,6 +1376,19 @@ def _parse_outdoor_fill(raw: Mapping[str, Any]) -> OutdoorFill:
         min_offset_slots=_int(
             raw.get("min_offset_slots", d.min_offset_slots), f"{name}.min_offset_slots"
         ),
+    )
+
+
+def _parse_cop_refit(raw: Mapping[str, Any]) -> CopRefit:
+    """``climate_shadow.cop_refit``: the weekly live refit of the COP lift table."""
+    name = "climate_shadow.cop_refit"
+    _keys(raw, name, _COP_REFIT_KEYS)
+    d = CopRefit()
+    return CopRefit(
+        enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
+        min_hours=_int(raw.get("min_hours", d.min_hours), f"{name}.min_hours"),
+        min_bins=_int(raw.get("min_bins", d.min_bins), f"{name}.min_bins", 2),
+        monotone=_bool(raw.get("monotone", d.monotone), f"{name}.monotone"),
     )
 
 
@@ -1619,6 +1651,7 @@ def _parse_climate_shadow(raw: Mapping[str, Any]) -> ClimateShadowSettings:
         heat_pump_telemetry=_parse_telemetry(_section(raw, "heat_pump_telemetry")),
         refit_guard=_parse_refit_guard(_section(raw, "refit_guard")),
         outdoor_fill=_parse_outdoor_fill(_section(raw, "outdoor_fill")),
+        cop_refit=_parse_cop_refit(_section(raw, "cop_refit")),
     )
 
 
