@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.25.0](https://github.com/pando85/home-energy-optimizer/tree/v0.25.0) - 2026-12-15
+
+### Added
+
+- climate: Refit the plan's COP lift table on the live window ([2f79ffe](https://github.com/pando85/home-energy-optimizer/commit/2f79ffe1a6666e34ac08118f0b19cc7b3dd0b5c3))
+- climate: Score section B of the preregistration ([e2a0d8e](https://github.com/pando85/home-energy-optimizer/commit/e2a0d8ebf9318972ed6360e535aa084a2e799c65))
+
+### Documentation
+
+- agents: Keep review-session workflow and open threads in the repo ([8716c04](https://github.com/pando85/home-energy-optimizer/commit/8716c0429e80ceb05a3c40e6ed4127888fd1d65f))
+- components: Record the 0.24.1 deploy date in the regime log ([f7c8f72](https://github.com/pando85/home-energy-optimizer/commit/f7c8f72bab12a60ca49aecec0acbb27766a5579f))
+
 ## [v0.24.1](https://github.com/pando85/home-energy-optimizer/tree/v0.24.1) - 2026-12-14
 
 ### Fixed
