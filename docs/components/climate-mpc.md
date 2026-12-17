@@ -244,4 +244,5 @@ lineage. Deployed 2026-12-17 (0.25.1), offset +3.5 K at the deploy. Stays `stale
 2026-12-17: the plan leaves out the water levels below the compressor's minimum output (`machine.min_output_kw: 2.5`
 in the MPC config: a new hash, so a new lineage; prior unchanged), and the actuator no longer lowers the water target
 during a run ([heat-pump-controller](heat-pump-controller.md#compressor-cycling-2026-12-17)). Rollback:
-`min_output_kw: 0` and `climate_actuation.hold_water_while_running: false`. Stays `stale`.
+`min_output_kw: 0` and `climate_actuation.hold_water_while_running: false`. Deployed 2026-12-17 (0.25.2, MPC config
+hash `2a4c1d31ee89`); the first plan heats 35 slots at 32 to 33 degC instead of 76 at 26 to 32 degC. Stays `stale`.
