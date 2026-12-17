@@ -475,6 +475,8 @@ class ClimateShadowJob:
                 series, start=start, end=end, config=self.ccfg, site=self.site
             )
             d, outdoor_fill = self._fill_outdoor(d, start, t0, inputs.forecast)
+            if self.settings.outdoor_fill.horizon_offset and outdoor_fill is not None:
+                inputs = replace(inputs, horizon_offset_k=outdoor_fill.get("offset_k"))
             today = local_date(t0, self.tz)
             self._maybe_refit(d, today, now, inputs.vacation)
             assert self.model is not None

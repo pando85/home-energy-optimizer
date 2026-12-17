@@ -19,6 +19,12 @@ history).
   window ratio 1.004 (the prior's table 1.057); `battery_optimizer_climate_shadow_cop_live` 1. Check that the
   weekly refit keeps `refitted: true` in `/status` `climate_shadow.cop.refit` and that the heat-pump plan
   calibration factor (0.83 right after the deploy) moves toward 1.0.
+- **Plan forecast on the sensor's basis (2026-12-17).** Check after a week: `inputs.horizon_offset_k` of the
+  decisions, the hall's share of the day window below 24.5 degC (none from 12-11 to 12-17; 2.7 % expected from the
+  replay), heat-pump kWh per degree-day (about 9 % less expected) and the calibration factor. Rollback
+  `climate_shadow.outdoor_fill.horizon_offset: false`. A vacation still plans on the raw forecast: replay its warm-up
+  with the offset before changing that. See
+  [outdoor-temperature](../components/outdoor-temperature.md#plan-forecast-on-the-sensor-basis-2026-12-17).
 - **Section B provisional reading (2026-12-15, `climate-regime-report`).** UNDETERMINED: 12 of 28 valid days
   (the vacation days are out). Provisional FAILs for the owner to weigh: heat-pump electricity per degree-day
   about 2.2 times S3's (band-matched), hall_kitchen below its 24.5 degC day minimum 23 % of the day window (0 %

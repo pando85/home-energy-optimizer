@@ -570,10 +570,14 @@ climate_shadow:
   # slots of the last offset_days, instead of the last valid reading held (5 K above the AEMET
   # station on December nights).  The observer, the refit and the scoring read it; the decision
   # records what was filled (outdoor_fill).  Needs archive.weather_forecast.  Rollback: false.
+  # horizon_offset: the plan's forecast outdoor reads the same offset, so the plan and the model
+  # share the sensor's basis (inputs.horizon_offset_k of the decision); not while a vacation is
+  # active.  Needs enabled: true.  Rollback: horizon_offset: false (the raw forecast).
   outdoor_fill:
     enabled: true
     offset_days: 7
     min_offset_slots: 24
+    horizon_offset: true
   # Weekly live refit of the COP lift table (shadow.refit_cop, cop-model component page): the
   # weekly ua/q0 refit also refits the prior's COP-by-lift table on the eligible heat-mode hours of
   # the same window (vacation days skipped), COP made non-increasing in the lift, and the plan's

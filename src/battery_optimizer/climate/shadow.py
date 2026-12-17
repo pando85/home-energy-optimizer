@@ -950,6 +950,9 @@ class LiveInputs:
     vacation: vacation.VacationRead | None = None
     #: The heat-pump telemetry's freshness (:func:`.hp_telemetry.summary`), ``None`` when off.
     heat_pump_telemetry: Mapping[str, Any] | None = None
+    #: The sensor's offset to the forecast (:func:`fill_outdoor`), added to the plan's forecast
+    #: outside an active vacation; ``None``: the plan reads the raw forecast.
+    horizon_offset_k: float | None = None
 
 
 @dataclass(frozen=True)
@@ -1195,6 +1198,7 @@ def decide(
             "forecast_minus_observed_k": None
             if not (np.isfinite(hz.fc[0]) and np.isfinite(outdoor[t0 - 1]))
             else round(float(hz.fc[0] - outdoor[t0 - 1]), 3),
+            "horizon_offset_k": hz.offset_k,
             "t_out": _round(hz.t_out, 2),
             "dhw_source": hz.dhw_source,
             "dhw_slots": [int(i) for i in np.flatnonzero(hz.dhw)],
@@ -1290,9 +1294,23 @@ class _Horizon:
     fc: np.ndarray
     weather: str
     t_out: np.ndarray
+    #: what ``t_out`` adds to ``fc``, ``None`` when nothing was added
+    offset_k: float | None
     dhw: np.ndarray
     dhw_source: str
     ctx: mpc_replay.Context
+
+
+def _horizon_offset(inputs: LiveInputs, t0_at: datetime) -> float | None:
+    """What the plan at *t0_at* adds to the forecast: the sensor's offset to it.  The thermal model
+    and the COP table are fitted on the sensor's basis, which runs some 3 K above the forecast in
+    December; on the raw forecast the 24 h prediction was 0.8 K cold and the plan overheated.
+    ``None`` while a vacation is active: its model, warm-up and recovery check keep the raw (colder,
+    so earlier) forecast."""
+    window = inputs.vacation.window if inputs.vacation is not None else None
+    if window is not None and window.start <= t0_at < window.end:
+        return None
+    return inputs.horizon_offset_k
 
 
 def _horizon(
@@ -1318,10 +1336,11 @@ def _horizon(
     if t0 + h > d.n:
         raise ValueError(f"the live grid does not hold the horizon of {t0_at.isoformat()}")
     hi = t0 + h
-    # horizon outdoor: the issued forecast, else the last reading held
+    # horizon outdoor: the issued forecast on the sensor's basis, else the last reading held
     fc = forecast_series(inputs.forecast, d.starts_us[t0:hi])
     weather = "forecast" if np.isfinite(fc).all() else "persistence"
-    horizon_t_out = fc if weather == "forecast" else np.full(h, outdoor[t0 - 1])
+    offset = _horizon_offset(inputs, t0_at) if weather == "forecast" else None
+    horizon_t_out = fc + (offset or 0.0) if weather == "forecast" else np.full(h, outdoor[t0 - 1])
     history_t_out = outdoor.copy()
     history_t_out[t0:hi] = horizon_t_out
     # horizon DHW: the controller's plan for today's slots, yesterday's measured slots elsewhere
@@ -1348,7 +1367,7 @@ def _horizon(
         comfort,
         min_observer_slots,
     )
-    return _Horizon(cfg, h, fc, weather, horizon_t_out, horizon_dhw, dhw_source, ctx)
+    return _Horizon(cfg, h, fc, weather, horizon_t_out, offset, horizon_dhw, dhw_source, ctx)
 
 
 def _planning_inputs(

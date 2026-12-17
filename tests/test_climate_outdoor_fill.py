@@ -10,7 +10,8 @@ import pytest
 from climate_shadow_fakes import forecast_record, utc
 from test_climate_vacation import T0, _job, _records, _refit_data
 
-from battery_optimizer.climate import shadow
+from battery_optimizer.climate import shadow, vacation
+from battery_optimizer.service.climate_shadow import ClimateShadowJob
 from battery_optimizer.service.config import OutdoorFill, _parse_outdoor_fill
 from battery_optimizer.service.sink import ShadowSink
 
@@ -82,6 +83,8 @@ def test_without_enough_sensor_slots_nothing_is_filled():
 
 def test_the_config_defaults_and_bad_values():
     assert _parse_outdoor_fill({}) == OutdoorFill() and OutdoorFill().enabled is True
+    assert OutdoorFill().horizon_offset is True
+    assert _parse_outdoor_fill({"horizon_offset": False}).horizon_offset is False
     ok = _parse_outdoor_fill({"enabled": True, "offset_days": 14, "min_offset_slots": 48})
     assert (ok.enabled, ok.offset_days, ok.min_offset_slots) == (True, 14, 48)
     for raw in (
@@ -89,6 +92,7 @@ def test_the_config_defaults_and_bad_values():
         {"offset_days": 29},
         {"min_offset_slots": 0},
         {"enabled": "yes"},
+        {"horizon_offset": 1},
         {"unknown": 1},
     ):
         with pytest.raises(ValueError, match="outdoor_fill"):
@@ -113,3 +117,63 @@ def test_the_decision_records_the_fill_only_when_it_is_on(tmp_path, enabled):
         assert rec["outdoor_fill"]["records"] == 48 and rec["outdoor_fill"]["offset_slots"] > 0
     else:
         assert "outdoor_fill" not in rec
+
+
+def _decided(tmp_path, *, fill=None, forecast=True, read=None):
+    """The record of one decision with two days of archived forecasts before it, and its forecast
+    on the horizon's slots."""
+    job = _job(tmp_path)
+    job.settings = replace(job.settings, outdoor_fill=fill or OutdoorFill())
+    sink = ShadowSink(tmp_path)
+    for k in range(48, 0, -1):
+        at = T0 - timedelta(hours=k)
+        sink.append_weather_forecast(at, forecast_record(at, hours=30))
+    latest = forecast_record(T0 - timedelta(minutes=50), hours=80)
+    inputs = shadow.LiveInputs(regime="comfort", forecast=latest if forecast else None)
+    job.run_once(T0 + timedelta(minutes=10), replace(inputs, vacation=read))
+    (rec,) = _records(tmp_path, "climate_decisions")
+    n = len(rec["inputs"]["t_out"])
+    return rec, shadow.forecast_series(latest, _starts(T0, n))
+
+
+def test_the_plan_reads_the_forecast_on_the_sensor_basis(tmp_path):
+    rec, raw = _decided(tmp_path)
+    offset = rec["outdoor_fill"]["offset_k"]
+    assert rec["status"] == "planned" and abs(offset) > 0.1
+    assert rec["inputs"]["horizon_offset_k"] == offset
+    np.testing.assert_allclose(rec["inputs"]["t_out"], raw + offset, atol=0.006)
+
+
+@pytest.mark.parametrize(
+    "fill", [OutdoorFill(horizon_offset=False), OutdoorFill(enabled=False)], ids=["switch", "fill"]
+)
+def test_the_plan_reads_the_raw_forecast_when_the_offset_is_off(tmp_path, fill):
+    rec, raw = _decided(tmp_path, fill=fill)
+    assert rec["status"] == "planned" and rec["inputs"]["horizon_offset_k"] is None
+    np.testing.assert_allclose(rec["inputs"]["t_out"], raw, atol=0.006)
+
+
+def test_without_enough_sensor_slots_the_plan_reads_the_raw_forecast(tmp_path):
+    rec, raw = _decided(tmp_path, fill=OutdoorFill(min_offset_slots=10_000))
+    assert rec["inputs"]["horizon_offset_k"] is None
+    np.testing.assert_allclose(rec["inputs"]["t_out"], raw, atol=0.006)
+
+
+def test_the_held_reading_is_already_on_the_sensor_basis(tmp_path, monkeypatch):
+    info = {"offset_k": 3.0, "slots": 0, "offset_slots": 99}
+    monkeypatch.setattr(ClimateShadowJob, "_fill_outdoor", lambda self, d, *a: (d, info))
+    rec, _raw = _decided(tmp_path, forecast=False)
+    assert rec["inputs"]["weather"] == "persistence"
+    assert rec["inputs"]["horizon_offset_k"] is None and len(set(rec["inputs"]["t_out"])) == 1
+
+
+@pytest.mark.parametrize(
+    ("start_h", "end_h", "applied"), [(-24, 48, False), (6, 72, True), (-72, 0, True)]
+)
+def test_an_active_vacation_keeps_the_raw_forecast(start_h, end_h, applied):
+    start, end = T0 + timedelta(hours=start_h), T0 + timedelta(hours=end_h)
+    window = vacation.VacationWindow(start, end, end - timedelta(hours=2))
+    inputs = shadow.LiveInputs(
+        regime="comfort", horizon_offset_k=3.0, vacation=vacation.VacationRead(window, None)
+    )
+    assert shadow._horizon_offset(inputs, T0) == (3.0 if applied else None)

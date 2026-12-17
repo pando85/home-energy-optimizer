@@ -196,6 +196,7 @@ Two more keys of `climate_shadow` (live decision only; [ADR-0010 amendment 2026-
 | `outdoor_fill.enabled` | `true` | Unknown outdoor slots of the live history (a compressor run longer than 6 h, the run in progress) read the archived forecast plus the sensor's offset to it instead of the last valid reading held ([outdoor-temperature](components/outdoor-temperature.md#live-forecast-fill-2026-12-10)); needs `archive.weather_forecast` |
 | `outdoor_fill.offset_days` | `7` (1 to 28) | Days before the decision whose valid, not interpolated sensor slots give the median sensor-minus-forecast offset |
 | `outdoor_fill.min_offset_slots` | `24` (at least 1) | Fewest such slots; with fewer nothing is filled (the last reading is held) |
+| `outdoor_fill.horizon_offset` | `true` | The plan's forecast outdoor temperature reads the same offset, so it is on the sensor's basis the models are fitted on ([outdoor-temperature](components/outdoor-temperature.md#plan-forecast-on-the-sensor-basis-2026-12-17)); not while a vacation is active; `false`: the raw forecast |
 | `cop_refit.enabled` | `true` | The weekly refit also refits the COP lift table on the live window and the plan prices its electricity with it ([cop-model](components/cop-model.md#live-refit-of-the-lift-table-2026-12-15)); `false` plans with the prior's table |
 | `cop_refit.min_hours` | `100` (at least 1) | Fewest eligible hours in lift bins of 10 hours or more; with fewer the prior's table stays |
 | `cop_refit.min_bins` | `3` (at least 2) | Fewest such bins |

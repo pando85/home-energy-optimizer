@@ -16,7 +16,8 @@ while the compressor runs and warm in the sun, so the series is rebuilt from the
 - **Live (`climate_shadow`):** `t_out_model` is the debiased series (no station live); with
   `climate_shadow.outdoor_fill` its unknown slots before the decision read the archived forecast plus the
   sensor's offset to it (`shadow.nowcast_outdoor`, `shadow.fill_outdoor`), else the last valid reading is held
-  (`shadow.outdoor_series`). See [Live forecast fill](#live-forecast-fill-2026-12-10).
+  (`shadow.outdoor_series`). See [Live forecast fill](#live-forecast-fill-2026-12-10). The plan's forecast gets the
+  same offset ([below](#plan-forecast-on-the-sensor-basis-2026-12-17)).
 - **Consumers:** [cop-model](cop-model.md), [thermal-model](thermal-model.md). Nothing battery-side.
 
 ## Calibrated on
@@ -100,6 +101,24 @@ series keeps the sensor's basis; the observer, the weekly refit and the scoring 
 11-24 from 0.414 to 0.377 K, of the 12-10 refit candidate from 0.353 to 0.306 K (12-04 to 12-09: unchanged for
 the kept parameters, 1.25 K; that bias is the refit's, not the outdoor's). The 12-10 candidate moves from `ua`
 0.210, `q0` 1.746 to 0.185, 1.498.
+
+## Plan forecast on the sensor basis (2026-12-17)
+
+**Found.** The thermal model and the COP table are fitted on the sensor's basis, but the live plan read the raw
+archived forecast, 3.4 K colder on average over 2026-12-10 to 12-17 (about 1.6 K at midday, 3.6 K late in the
+evening). The plan expected a colder house than the one it was fitted on and heated for it.
+
+**Change.** With `climate_shadow.outdoor_fill.horizon_offset` (on by default) the plan adds the same `offset_k` of
+the [live forecast fill](#live-forecast-fill-2026-12-10) to every horizon slot (`inputs.horizon_offset_k` of the
+decision; `inputs.t_out` is the sum, `forecast_minus_observed_k` still compares the raw forecast). Not added: while a
+vacation is active (its model, warm-up and recovery check were set on the raw, colder forecast, and a colder
+forecast starts the warm-up earlier), without `min_offset_slots` valid slots, or when the plan holds the last reading.
+
+**Check** (recorded data from 2026-12-10, parameters in force): the 24 h open-loop air error of the plan's weather
+from -0.79 K bias and 0.84 K RMSE to +0.25 and 0.44 K (measured weather: +0.29 and 0.39 K); the horizon weather's
+bias from -3.43 to -0.26 K. Closed-loop replay of 2026-12-11 to 12-15 (five days, simplified house): 9.63 to
+8.80 kWh/day, hall mean 25.2 to 24.9 degC, 2.7 % of the day window below 24.5 degC instead of none: the cold error had
+been a hidden comfort buffer. An offset by hour of day was not needed (perfect weather gains 1 to 2 % more).
 
 ## Status
 

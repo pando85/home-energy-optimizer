@@ -231,3 +231,7 @@ hold. The 28-day settling clock runs until 2026-12-16; the legacy window of the 
 [cop-model](cop-model.md#live-refit-of-the-lift-table-2026-12-15)); the prior's S3 table predicted the
 plan's electricity 5.7 % high and about twice as steep in the lift as measured, so the plan priced raising
 the water (a warm-up at a higher offset) as costlier than it is.
+2026-12-17: the live plan's forecast is on the sensor's basis (`climate_shadow.outdoor_fill.horizon_offset`,
+[outdoor-temperature](outdoor-temperature.md#plan-forecast-on-the-sensor-basis-2026-12-17)), so it no longer heats for
+a house 0.8 K colder than measured at 24 h; about 9 % less electricity in a five-day replay. Not the MPC config: same
+lineage. Stays `stale`.
