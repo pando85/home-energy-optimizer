@@ -27,11 +27,11 @@ history).
   `climate_shadow.outdoor_fill.horizon_offset: false`. A vacation still plans on the raw forecast: replay its warm-up
   with the offset before changing that. See
   [outdoor-temperature](../components/outdoor-temperature.md#plan-forecast-on-the-sensor-basis-2026-12-17).
-- **Decisions' `prior_id` fixed (PR #203, ships with the cycling fix).** From the COP refit of 2026-12-15 to that
-  deploy the decisions carry `698acf19acce` or `a17967b5301a` instead of `2311c010392f`; no alias: the cycling fix
-  changes the MPC config hash, so that lineage ends at the same deploy anyway. Check after it: new decisions carry
-  `2311c010392f` and a restart republishes the last plan (no `no_plan` fallback in the log).
-- **Compressor cycling (2026-12-17).** 21.1 starts a day on 3 to 16 December; the plan now leaves out water levels
+- **Decisions' `prior_id` fixed (0.25.2, deployed 2026-12-17).** From the COP refit of 2026-12-15 to the deploy the
+  decisions carry `698acf19acce` or `a17967b5301a` instead of `2311c010392f`; no alias: the MPC config hash changed
+  at the same deploy, so that lineage ends there anyway. The first decision after it carries `2311c010392f`. Check at
+  the next restart that the last plan is republished (no `no_plan` fallback in the log).
+- **Compressor cycling (0.25.2, deployed 2026-12-17).** 21.1 starts a day on 3 to 16 December; the plan now leaves out water levels
   below the 2.5 kW minimum output (`machine.min_output_kw`) and the actuator does not lower the target during a run
   (`hold_water_while_running`). Check after a week: starts per day (8 simulated), the median run (32 min before),
   holds `water_running` in the actuator records, the hall's day-window comfort and kWh per degree-day. Rollback:
