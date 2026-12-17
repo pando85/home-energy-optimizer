@@ -1591,8 +1591,12 @@ is written only in direct mode (`sensor.aquarea_heating_mode` = 1 and available;
 `climate_actuator_not_direct_mode` = 1), as an integer clamped to 20 to 35, only on a change of at least 1 K and at
 most once per 15 min (the safe state is exempt from the 15 min). While heating already runs the change must be at
 least 1 K plus `water_hysteresis_k` (1 K, so 2 K): a plan that flip-flops by 1 K between hourly replans writes nothing;
-the start of a heating block and the safe state write the desired value exactly. At least 10 s separate two writes
-to one entity.
+the start of a heating block and the safe state write the desired value exactly. While the compressor runs
+(`sensor.aquarea_compressor_frequency` above 0) a plan never lowers the water target (`hold_water_while_running`, on;
+hold reason `water_running`): the lower request ended the run on the unit's own thermostat (27 % of the heating stops
+of 3 to 16 December 2026, [heat-pump-controller](components/heat-pump-controller.md#compressor-cycling-2026-12-17)), and
+the next replan started it again; raising is unaffected, the safe state is exempt and an unavailable sensor means the
+previous behaviour. At least 10 s separate two writes to one entity.
 A payload that is not a finite integer in range never leaves the process (`Write.validate`, then the guard).
 
 **Comfort floors win.** A comfort room (`climate_actuation.entities.rooms`: `hall_kitchen`, `bedroom`, `office_t`)
@@ -1631,8 +1635,8 @@ failure, observer) are immediate.
 **Configuration.** `climate_actuation:` in `config/service.yaml` (a copy of the keys is in
 [configuration](configuration.md#live-climate-control-climate_actuation)): `mode`, `tick_interval_s`,
 `floor_margin_c`, `floor_c`, `safe_water_target_c`, `readback_timeout_s`, `max_attempts`, `shutdown_timeout_s`,
-`room_max_age_s`, `ha_restart_grace_s`, `water_hysteresis_k` and `entities` (`heat_mode`, `water_target`, `heartbeat`, `observed_mode`, `heating_mode`,
-`water_request`, `legacy_enable`, `rooms`, `floor_helper_prefix`). It is excluded from the battery plan's config
+`room_max_age_s`, `ha_restart_grace_s`, `water_hysteresis_k`, `hold_water_while_running` and `entities` (`heat_mode`, `water_target`, `heartbeat`, `observed_mode`, `heating_mode`,
+`water_request`, `legacy_enable`, `compressor_frequency`, `rooms`, `floor_helper_prefix`). It is excluded from the battery plan's config
 hash.
 
 **Observability.** Scrape-time gauges `battery_optimizer_climate_actuator_*` (only in `dry_run` and `live`):

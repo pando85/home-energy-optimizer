@@ -635,6 +635,7 @@ climate_actuation:
   room_max_age_s: 21600               # backstop: HA publishes a steady room only on change, so a reading stays usable while synced and available
   ha_restart_grace_s: 600             # hold (write nothing) this long after an HA resync / mode sensor loss before the safe state; 0 off
   water_hysteresis_k: 1.0             # while heating runs, move the water target only when it differs by 1 K + this (2 K); 0 off
+  hold_water_while_running: true      # never lower the water target while the compressor runs (a lower request ends the run); false off
   entities:
     # Written (live mode only).  heat_mode is the select the homelab "Set heatmode" automation
     # turns into the MQTT operating mode; water_target is the shared Z1 helper (min -5, max 40: the
@@ -647,6 +648,7 @@ climate_actuation:
     heating_mode: sensor.aquarea_heating_mode                       # 1 direct, 0 curve: water writes need 1
     water_request: sensor.aquarea_z1_heat_request_temperature       # the unit's Z1 request (readback)
     legacy_enable: input_boolean.appdaemon_climate_enable           # on = legacy controller active: write nothing
+    compressor_frequency: sensor.aquarea_compressor_frequency       # above 0: a run in progress (the water target is not lowered)
     # Comfort rooms (the preregistered gate rooms) and their thermostats (current_temperature).
     rooms:
       hall_kitchen: climate.thermostat_hall_kitchen

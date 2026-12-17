@@ -67,6 +67,8 @@ def test_the_committed_config_is_climate_shadow_with_the_adrs_entities():
     assert e.heating_mode == "sensor.aquarea_heating_mode"
     assert e.water_request == "sensor.aquarea_z1_heat_request_temperature"
     assert e.legacy_enable == "input_boolean.appdaemon_climate_enable"
+    assert e.compressor_frequency == "sensor.aquarea_compressor_frequency"
+    assert s.hold_water_while_running is True
     assert set(e.rooms) == {"hall_kitchen", "bedroom", "office_t"}
     raw = yaml.safe_load((REPO / "config" / "service.yaml").read_text())
     assert raw["climate_actuation"]["mode"] == "shadow"
@@ -111,6 +113,7 @@ def test_nothing_is_built_in_shadow_and_the_exposition_is_unchanged(tmp_path):
         ({"climate_actuation.ha_restart_grace_s": 1801}, "ha_restart_grace_s"),
         ({"climate_actuation.water_hysteresis_k": -0.5}, "water_hysteresis_k"),
         ({"climate_actuation.water_hysteresis_k": 4.5}, "water_hysteresis_k"),
+        ({"climate_actuation.hold_water_while_running": "yes"}, "hold_water_while_running"),
         ({"climate_actuation.max_attempts": 0}, "max_attempts"),
         ({"climate_actuation.max_attempts": 9}, "max_attempts"),
         ({"climate_actuation.entities.heat_mode": "switch.x"}, "entities.heat_mode"),

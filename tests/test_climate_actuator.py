@@ -135,9 +135,11 @@ def world(
     rooms=22.0,
     floors=None,
     room_age=timedelta(minutes=1),
+    frequency=None,
 ):
     """The store a tick reads: owner select, legacy toggle, the unit's mode (changed *since* ago),
-    Heating_Mode, the water request, thermostats (a number or a per-room dict) and floor helpers."""
+    Heating_Mode, the water request, thermostats (a number or a per-room dict), floor helpers and
+    the compressor frequency (``None``: absent)."""
     store = EntityStore.for_entities((OWNER, *ENTS.all()))
     now = clock.now()
     for entity, value, at in (
@@ -146,6 +148,7 @@ def world(
         (ENTS.observed_mode, mode, now - since),
         (ENTS.heating_mode, direct, now - LONG_AGO),
         (ENTS.water_request, water, now - LONG_AGO),
+        (ENTS.compressor_frequency, frequency, now - timedelta(minutes=10)),
     ):
         if value is not None:
             store.apply(entity_state(entity, value, at))
@@ -336,6 +339,50 @@ def test_the_hysteresis_band_is_configurable():
         actuator, ha, _ = make(clock, store, settings=replace(SETTINGS, water_hysteresis_k=band))
         tick(actuator, ctx(clock, make_plan(heating=1, water=wanted)))
         assert [v for _e, v in ha.writes()] == expected, (band, wanted)
+
+
+def test_a_plan_never_lowers_the_water_target_while_the_compressor_runs():
+    clock = FakeClock(NOW)
+    store = world(clock, mode="Heat+DHW", since=timedelta(hours=1), water=31, frequency=34)
+    actuator, ha, metrics = make(clock, store)
+    record = tick(actuator, ctx(clock, make_plan(heating=1, water=26)))
+    assert ha.writes() == [] and record["holds"] == ["water_running"]
+    assert record["observed"]["compressor_running"] is True
+    tick(actuator, ctx(clock, make_plan(heating=1, water=34)))  # raising is still written
+    assert ha.writes() == [("heishamon_heatshift_z1", 34)]
+
+
+def test_a_stopped_compressor_lets_the_plan_lower_the_water_target():
+    for frequency in (0, None):  # stopped, or the sensor absent: the previous behaviour
+        clock = FakeClock(NOW)
+        store = world(
+            clock, mode="Heat+DHW", since=timedelta(hours=1), water=31, frequency=frequency
+        )
+        actuator, ha, _ = make(clock, store)
+        record = tick(actuator, ctx(clock, make_plan(heating=1, water=26)))
+        assert ha.writes() == [("heishamon_heatshift_z1", 26)] and record["holds"] == []
+
+
+def test_the_hold_while_running_has_a_switch_and_spares_the_safe_state():
+    clock = FakeClock(NOW)
+    store = world(clock, mode="Heat+DHW", since=timedelta(hours=1), water=31, frequency=34)
+    off = replace(SETTINGS, hold_water_while_running=False)
+    actuator, ha, _ = make(clock, store, settings=off)
+    tick(actuator, ctx(clock, make_plan(heating=1, water=26)))
+    assert ha.writes() == [("heishamon_heatshift_z1", 26)]
+    clock = FakeClock(NOW)
+    store = world(clock, mode="Heat+DHW", since=LONG_AGO, water=31, frequency=34)
+    actuator, ha, _ = make(clock, store)
+    tick(actuator, ctx(clock, plan=None))  # the safe target 26 is written while it runs
+    assert ha.writes() == [("heishamon_heatshift_z1", 26)]
+
+
+def test_a_start_of_heating_writes_a_lower_target_while_the_compressor_runs_hot_water():
+    clock = FakeClock(NOW)
+    store = world(clock, mode="DHW", since=LONG_AGO, water=31, frequency=40)
+    actuator, ha, _ = make(clock, store)
+    tick(actuator, ctx(clock, make_plan(heating=1, water=27)))
+    assert ha.writes() == [("heishamon_heatshift_z1", 27), ("heishamon_heatmode", HEAT_ON)]
 
 
 def test_the_start_of_a_heating_block_writes_the_desired_water_exactly():

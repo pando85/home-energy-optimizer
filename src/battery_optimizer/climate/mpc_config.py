@@ -105,6 +105,33 @@ _COMFORT_OPTIONAL: dict[str, tuple[Spec, Any]] = {
 }
 
 
+_MACHINE_REQUIRED = section(
+    {
+        "min_on_minutes": integer(0, 240),
+        "min_off_minutes": integer(0, 240),
+        "water_min_c": integer(15, 60),
+        "water_max_c": integer(15, 60),
+        "start_penalty_kwh": num(0.0, 10.0),
+    }
+)
+#: ``machine.min_output_kw``: the compressor's lowest steady heat output (kW).  A water level whose
+#: heat along the reference is below it is not a choice of the plan: the floor cannot take what the
+#: unit makes at its minimum, so it stops on its own thermostat and cycles (2.1 to 2.9 kW measured,
+#: 2026-12-17).  Absent (a file before the key): 0, no level is left out.
+_MACHINE_OPTIONAL: dict[str, tuple[Spec, Any]] = {"min_output_kw": (num(0.0, 10.0), 0.0)}
+
+
+def _machine(raw: Any, path: str) -> Section:
+    if not isinstance(raw, dict):
+        raise _fail(path, "expected a mapping")
+    base = _MACHINE_REQUIRED({k: v for k, v in raw.items() if k not in _MACHINE_OPTIONAL}, path)
+    optional = {
+        k: spec(raw[k], f"{path}.{k}") if k in raw else default
+        for k, (spec, default) in _MACHINE_OPTIONAL.items()
+    }
+    return Section({**base, **optional})
+
+
 def _comfort(raw: Any, path: str) -> Section:
     if not isinstance(raw, dict):
         raise _fail(path, "expected a mapping")
@@ -130,15 +157,7 @@ SCHEMA: Spec = section(
                 "lead_weekend_minutes": seq(integer(0, 24 * 60), min_len=1),
             }
         ),
-        "machine": section(
-            {
-                "min_on_minutes": integer(0, 240),
-                "min_off_minutes": integer(0, 240),
-                "water_min_c": integer(15, 60),
-                "water_max_c": integer(15, 60),
-                "start_penalty_kwh": num(0.0, 10.0),
-            }
-        ),
+        "machine": _machine,
         "water": section(
             {
                 "curve": seq(_point, min_len=2),

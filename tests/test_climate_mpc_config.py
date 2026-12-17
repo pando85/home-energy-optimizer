@@ -62,6 +62,9 @@ def test_the_climate_config_is_not_touched():
         (lambda r: r["comfort"].update(day_start_weekday_hour=22), "before comfort.day_end_hour"),
         (lambda r: r["comfort"].update(floor_c=24.0), "must not exceed"),
         (lambda r: r["machine"].update(water_min_c=35), "below machine.water_max_c"),
+        (lambda r: r["machine"].update(min_output_kw=-1.0), "below the minimum"),
+        (lambda r: r["machine"].update(min_output_kw=12.0), "above the maximum"),
+        (lambda r: r["machine"].update(extra=1), "machine.extra: unknown key"),
         (lambda r: r["water"].update(curve=[[15, 25], [-5, 32]]), "increase strictly"),
         (lambda r: r.update(replan_every_minutes=50), "whole number of 15-minute"),
         (lambda r: r["replay"].update(accuracy_horizons_hours=[1, 48]), "horizon_hours"),
@@ -134,3 +137,11 @@ def test_malformed_per_room_comfort_maps_are_refused(tmp_path, key, value, messa
     with pytest.raises(MpcConfigError, match="climate-mpc config") as err:
         load_mpc_config(_write(tmp_path, raw))
     assert f"comfort.{key}" in str(err.value) and message in str(err.value)
+
+
+def test_the_minimum_output_is_optional_and_absent_leaves_every_level(tmp_path):
+    assert load_mpc_config(SHIPPED).machine.min_output_kw == 2.5
+    raw = copy.deepcopy(_raw())
+    raw["machine"].pop("min_output_kw")
+    cfg = load_mpc_config(_write(tmp_path, raw))
+    assert cfg.machine.min_output_kw == 0.0 and PlanSettings.from_config(cfg).min_output_kw == 0.0

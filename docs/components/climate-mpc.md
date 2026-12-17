@@ -19,6 +19,10 @@ switches it live). Owner: this repository (`climate/mpc*.py`, `b2d.py`,
   Minimum on 30 min; minimum off 20 min is 2 slots, so **effectively 30 min**. Starts and limits count
   space heating only (DHW transparent); stored heat is valued at the end. Heat per level comes from the
   heat table along a reference (free-running house, then three re-linearisations; best iterate kept).
+  A level whose heat along the reference is below the compressor's minimum output (`machine.min_output_kw`, 2.5 kW
+  since 2026-12-17; 0 or absent: every level) is not a choice: the floor cannot take what the unit makes at its
+  minimum, so it would stop on its own thermostat and cycle; a slot that would lose every level keeps the one with
+  the most heat ([heat-pump-controller](heat-pump-controller.md#compressor-cycling-2026-12-17)).
 - **Comfort schedule** (`comfort:` of the MPC config; `mpc_replay.comfort_levels` / `comfort_minimum`): per room,
   the floor everywhere and `max(day minimum, floor)` in the shared day window. The config holds the single
   schedule (`floor_c`, `day_min_c` for `day_room`) and optional per-room maps `floor_c_by_room` and
@@ -237,3 +241,7 @@ a house 0.8 K colder than measured at 24 h; about 9 % less electricity in a five
 lineage. Deployed 2026-12-17 (0.25.1), offset +3.5 K at the deploy. Stays `stale`.
 2026-12-17: the refit guard accepts a tested fit back toward the prior with a 5 % gain
 ([ADR-0010 amendment](../adr/0010-vacation-mode.md#amendment-2026-12-17-a-way-back-toward-the-prior)). Stays `stale`.
+2026-12-17: the plan leaves out the water levels below the compressor's minimum output (`machine.min_output_kw: 2.5`
+in the MPC config: a new hash, so a new lineage; prior unchanged), and the actuator no longer lowers the water target
+during a run ([heat-pump-controller](heat-pump-controller.md#compressor-cycling-2026-12-17)). Rollback:
+`min_output_kw: 0` and `climate_actuation.hold_water_while_running: false`. Stays `stale`.

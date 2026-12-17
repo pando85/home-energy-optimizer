@@ -25,7 +25,7 @@ on the tank target are in [dhw-price-scheduling](../planning/dhw-price-schedulin
 - **Space heating, live since 2026-11-18 (ADR-0009):** the optimizer's climate actuator
   writes `input_select.heishamon_heatmode` (`Heat+DHW` / `DHW`, minimum on 30 min and off 20 min) and the integer
   Z1 water target `input_number.heishamon_heatshift_z1` (20 to 35 degC, direct mode only, steps of at least 1 K, 2 K
-  while heating already runs, once per 15 min) and a heartbeat helper, only while `climate_actuation.mode` is `live` and the owner's
+  while heating already runs, once per 15 min, never lowered while the compressor runs since 2026-12-17) and a heartbeat helper, only while `climate_actuation.mode` is `live` and the owner's
   `input_select.climate_optimizer_mode` is `live` (the legacy toggle no longer exists). DHW
   (`switch.aquarea_force_dhw_mode`, the tank target), the heater, setpoints and cooling stay out of its reach
   ([service](../service.md#live-climate-control-adr-0009)). Since 2026-11-20 (ADR-0009 amendment) a steady thermostat
@@ -112,6 +112,46 @@ Not fitted: the rules and `min_hours` were chosen by the owner. What exists is t
 - Comfort evidence is an **association**: 15 h days against 10 h days in S3 show about 12% against 39% of
   time below 22 degC for +16% heating electricity ([climate plan](../planning/climate-optimizer-implementation.md),
   [replay](../planning/system-replay.md)). Months apart, so confounded.
+
+## Compressor cycling (2026-12-17)
+
+Measured on 3 to 16 December 2026 (live actuator, `sensor.aquarea_compressor_frequency`, the start counter and the
+actuator's writes):
+
+- **21.1 compressor starts a day** (15.8 with defrost restarts merged); median space-heating run 32 min, 30 % of the
+  runs 10 min or shorter. Start cost about 0.030 kWh each, about 0.4 kWh a day.
+- **Why runs ended:** the unit's own water thermostat 40 %, a lower water target from the actuator 27 %, a switch to
+  `DHW` 13 %, the end of a hot-water run 16 %, the safe state 4 %.
+- **Minimum output:** the compressor does not modulate below 2.1 to 2.9 kW of heat. The floor circuits take about
+  1.2 kW at 30 degC water and 2.5 kW at 33 degC, so at a low target the water reaches the request within minutes and
+  the unit stops on its own thermostat. Share of planned heating time with the compressor off: 93 % of the slots at a
+  target of 28 degC or less, 58 % at 31 degC, 8 % at 34 degC.
+
+The fix has two parts, both on with a rollback switch:
+
+1. The plan leaves out the water levels whose heat is below the minimum output (`machine.min_output_kw: 2.5` in
+   `config/climate-mpc.yaml`, [climate-mpc](climate-mpc.md)): it plans fewer, warmer blocks that the floor can absorb
+   instead of long low targets the pump cannot hold.
+2. The actuator never lowers the water target while the compressor runs (`climate_actuation.hold_water_while_running`,
+   [service](../service.md)): the lower request would end the run, and the next replan would start it again.
+
+A closed-loop simulation (the repository's MILP each hour, the actuator's rules, a minute-level plant calibrated on the
+live runs; 6 days from 2026-12-10, one seed, the model in force at the 0.25.1 deploy: `ua` 0.144, `q0` 0.745, forecast
+on the sensor's basis) gave:
+
+| | Starts a day | Electricity, kWh a day | Hall-kitchen mean / minimum, degC |
+|---|---|---|---|
+| As deployed in 0.25.1 | 19.2 | 7.55 | 25.1 / 24.4 |
+| Minimum output only | 8.3 | 7.73 | 25.1 / 24.2 |
+| Hold during a run only | 14.5 | 8.03 | 25.2 / 24.5 |
+| Both (shipped) | 8.2 | 7.75 | 25.1 / 24.2 |
+
+With both parts the planned heating time with the compressor idle fell from 2.7 h a day to none, and the electricity
+rose about 2 % (2.1 % with the change of stored heat at the end counted), within what one seed resolves. The
+simulation left every level out of a slot where none reached the minimum, which made 2 of 144 plans unusable; the code
+keeps the warmest level in such a slot instead. Scripts and results stay outside the repository (energy data).
+Long constant targets of 30 to 32 degC are the band where the unit cycles most: the plan should not prefer them.
+Check after the deploy: compressor starts per day (KPI below; 21 before) and the run length.
 
 ## Assumptions
 

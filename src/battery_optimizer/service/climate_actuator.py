@@ -54,8 +54,10 @@ integer clamped to 20 to 35, on a change of at least 1 K and at most once per 15
 state is exempt from the 15 minutes); while heating already runs it moves only when the desired
 target differs by at least 1 K plus ``water_hysteresis_k`` (1 K, so 2 K), which keeps a plan that
 flip-flops by 1 K between replans from writing, and a start of heating writes the desired value
-exactly; at least 10 s separate two writes to one entity; a payload that is not a finite integer
-in range never leaves the process.  Never DHW, the heater, boost,
+exactly; while the compressor runs (``sensor.aquarea_compressor_frequency`` above 0) a plan never
+lowers it (``hold_water_while_running``: the lower request would end the run on the unit's own
+thermostat; the safe state is exempt); at least 10 s separate two writes to one entity; a payload
+that is not a finite integer in range never leaves the process.  Never DHW, the heater, boost,
 sterilization, cooling or a thermostat setpoint.
 
 Writes are ordered restrictive first: turning heating **off** writes the mode; turning it **on**
@@ -164,7 +166,7 @@ FALLBACK_REASONS: tuple[str, ...] = (
     "shutdown",
 )
 #: Why a plan-driven mode or water write was held back by a machine limit.
-HOLD_REASONS: tuple[str, ...] = ("min_on", "min_off", "water_interval")
+HOLD_REASONS: tuple[str, ...] = ("min_on", "min_off", "water_interval", "water_running")
 WRITE_ROLES: tuple[str, ...] = ("heat_mode", "water_target")
 #: A failed hot-water switch write is tried again no sooner than this (a later tick).
 DHW_RETRY_S = 300.0
@@ -318,6 +320,8 @@ class _Readings:
     vacation: vac.VacationWindow | None = None
     #: Inside ``[start, ready_at)``: the floors above are the building guard.
     absent: bool = False
+    #: The compressor runs (frequency above 0); ``None``: the sensor is unavailable.
+    running: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -333,6 +337,7 @@ class _Readings:
             "floors": dict(self.floors),
             "vacation": self.vacation.to_dict() if self.vacation is not None else None,
             "vacation_absent": self.absent,
+            "compressor_running": self.running,
         }
 
 
@@ -465,6 +470,7 @@ class ClimateActuator:
             else max(0.0, (now - mode_state.last_changed).total_seconds())
         )
         heating_mode = self._numeric(e.heating_mode)
+        frequency = self._numeric(e.compressor_frequency)
         water = self._numeric(e.water_request)
         if water is None:  # the helper the automation mirrors the unit's request into
             water = self._numeric(e.water_target)
@@ -488,6 +494,7 @@ class ClimateActuator:
             floors=floors,
             vacation=window,
             absent=absent,
+            running=None if frequency is None else frequency > 0.0,
         )
 
     def _vacation_window(self, now: datetime) -> vac.VacationWindow | None:
@@ -663,7 +670,9 @@ class ClimateActuator:
         unless *desired* is exempt; the water target needs direct mode, a change of 1 K and 15 min
         since the last water write (the exempt skip the 15 minutes).  While heating already runs the
         change must exceed 1 K by ``water_hysteresis_k`` (no write for a 1 K flip-flop); a start of
-        heating and the safe state write the desired value exactly."""
+        heating and the safe state write the desired value exactly.  While the compressor runs a
+        plan never lowers the target (``hold_water_while_running``): the lower request would stop
+        the run on the unit's own thermostat, and the next replan would start it again."""
         e = self.ents
         writes: list[Write] = []
         holds: list[str] = []
@@ -694,6 +703,15 @@ class ClimateActuator:
         if heating_after and desired.water_c is not None:
             if r.direct is not True:
                 not_direct = True  # curve mode or unreadable: no water target is ever written
+            elif (
+                self.settings.hold_water_while_running
+                and r.running is True
+                and mode_write is None
+                and not desired.exempt_water_limit
+                and r.water is not None
+                and desired.water_c < r.water
+            ):
+                holds.append("water_running")  # a lower request would end the run in progress
             elif r.water is None or abs(r.water - desired.water_c) >= (
                 WATER_MIN_STEP_K
                 if mode_write is not None or desired.exempt_water_limit
