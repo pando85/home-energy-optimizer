@@ -39,7 +39,30 @@ jobs:
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         if: github.event_name != 'pull_request'
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Docker Hub throttles anonymous pulls (HTTP 429 from auth.docker.io) and this action pulls
+      # moby/buildkit:buildx-stable-1 before it creates the builder. The throttle clears on its own,
+      # so retry the setup after a backoff instead of failing the image build on a transient error.
+      - name: Set up Docker Buildx
+        id: buildx
+        continue-on-error: true
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Wait for the Docker Hub throttle to clear
+        if: steps.buildx.outcome == 'failure'
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if docker pull --quiet moby/buildkit:buildx-stable-1; then
+              echo "BuildKit image pulled on attempt $attempt"
+              exit 0
+            fi
+            echo "Attempt $attempt failed, backing off before the next one"
+            sleep 60
+          done
+          echo "::warning::could not pre-pull the BuildKit image, retrying the builder setup anyway"
+
+      - name: Set up Docker Buildx (retry)
+        if: steps.buildx.outcome == 'failure'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build image (amd64) for the smoke test
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
