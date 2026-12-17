@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.25.2](https://github.com/pando85/home-energy-optimizer/tree/v0.25.2) - 2026-12-17
+
+### Fixed
+
+- climate: Keep the decision's lineage with a refitted COP ([5a99802](https://github.com/pando85/home-energy-optimizer/commit/5a9980214ffd2d01e402f6885bb50159cbbbd019))
+- climate: Plan within the compressor's minimum output and hold the target during a run ([f1424d1](https://github.com/pando85/home-energy-optimizer/commit/f1424d14009fd0e771c106bd31d2158ddd626966))
+
+### Documentation
+
+- components: Record the 0.25.1 deploy ([1e703b4](https://github.com/pando85/home-energy-optimizer/commit/1e703b4edc7584753c26e0669c8a250c193cc2bf))
+
 ## [v0.25.1](https://github.com/pando85/home-energy-optimizer/tree/v0.25.1) - 2026-12-17
 
 ### Fixed
