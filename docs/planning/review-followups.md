@@ -6,11 +6,11 @@ history).
 
 ## Open
 
-- **First weekly climate refit under the amended guard (2026-12-17).** Release 0.24.1 (deployed 2026-12-14)
-  ships the fit the held-out check tested. Check the `climate_models` record (`guard_holdout.choice`,
-  `shipped`, `free_rise_k`) and the gauge `climate_shadow_model_free_rise_kelvin`: 8.15 K for the Dec 10 model
-  still in use, 4.0 K for the prior. See the
-  [ADR-0010 amendment of 2026-12-14](../adr/0010-vacation-mode.md#amendment-2026-12-14-held-out-check-ships-what-it-tested).
+- **Climate refit back toward the prior (2026-12-17).** The first weekly refit under the 12-14 guard was rejected
+  (gain 15.8 %, 20 % needed) and kept the 12-10 model; `refit_guard.return_gain` now accepts it. Check the next
+  weekly refits: `guard_holdout.choice`, the gauge `climate_shadow_model_free_rise_kelvin` (about 5 K expected, 8.15 K
+  before, 4.0 K prior) and that the 24 h air error did not grow. See the
+  [ADR-0010 amendment](../adr/0010-vacation-mode.md#amendment-2026-12-17-a-way-back-toward-the-prior).
 - **Heat-pump plan calibration factor in the battery load forecast.** 0.81 at the 0.24.1 deploy (3-day window,
   37.2 kWh planned against 30.1 kWh measured). It should move toward 1.0 if the refit improves the climate
   plan; a factor pinned at a clamp (0.7 or 1.3) means the plan's electricity is off by more than the

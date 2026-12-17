@@ -10,7 +10,13 @@ from climate_shadow_fakes import prior
 from test_climate_vacation import T0, TZ, VS, _records, _refit_data, _refit_job
 
 from battery_optimizer.climate import shadow
-from battery_optimizer.climate.refit_guard import RefitGuard, check, holdout_choice, override_check
+from battery_optimizer.climate.refit_guard import (
+    RefitGuard,
+    check,
+    holdout_choice,
+    override_check,
+    returns,
+)
 from battery_optimizer.service.config import _parse_refit_guard
 from battery_optimizer.service.metrics import ServiceMetrics, _climate_families
 
@@ -111,6 +117,8 @@ def test_the_config_defaults_and_bad_values():
         {"joint_margin": 1},
         {"max_override_deviation": -1},
         {"max_override_deviation": 21},
+        {"return_gain": -0.1},
+        {"return_gain": 1},
         {"holdout_days": -1},
         {"holdout_days": 15},
         {"holdout_days": 2.5},
@@ -177,6 +185,47 @@ def test_no_override_ships_parameters_past_the_outer_cap():
     (reason,) = override_check(G, NAMES, {"ua": 0.1945, "q0": 1.5854}, PRIOR)
     assert reason.startswith("q0 1.585 is +403% from the prior") and "override limit" in reason
     assert override_check(replace(G, max_override_deviation=0), NAMES, {"q0": 9.0}, PRIOR) == []
+
+
+#: The kept parameters and the held-out check of the 2026-12-17 refit.
+DEC10 = {"ua": 0.1944981, "q0": 1.5854411}
+DEC17 = {
+    "origins": 103,
+    "params": {"ua": 0.1433294, "q0": 0.7253116},
+    "gain": 0.1577,
+    "held_ua": {"params": {"ua": 0.1944981, "q0": 1.423543}, "gain": 0.0656},
+    "gain_over_held_ua": 0.0986,
+}
+
+
+def test_a_fit_back_toward_the_prior_needs_only_the_return_gain():
+    def choice(result=DEC17, guard=G, kept=DEC10):
+        return holdout_choice(guard, result, NAMES, kept, PRIOR)
+
+    assert RefitGuard().return_gain == 0.05 and _parse_refit_guard({"return_gain": 0}) == replace(
+        G, return_gain=0.0
+    )
+    assert choice() == "joint"
+    assert choice(guard=replace(G, return_gain=0.0)) is None  # the rollback: as on 12-17
+    assert holdout_choice(G, DEC17) is None  # without the parameters there is no exception
+    # still an improvement on unseen days, still enough origins
+    assert choice({**DEC17, "gain": 0.04, "held_ua": {**DEC17["held_ua"], "gain": 0.01}}) is None
+    assert choice({**DEC17, "origins": 47}) is None
+    # the joint fit no better than the gains alone: those ship
+    assert choice({**DEC17, "gain_over_held_ua": 0.02}) == "held_ua"
+    # the same gains away from the prior are judged as before
+    assert choice(kept={"ua": 0.1, "q0": 0.5}) is None
+    # one parameter nearer, the other further: along the valley, not back
+    assert choice(kept={"ua": 0.12, "q0": 1.5854411}) is None
+
+
+def test_a_return_is_no_parameter_further_and_one_nearer():
+    assert returns(NAMES, {"ua": 0.1945, "q0": 1.42}, {"ua": 0.1945, "q0": 1.59}, PRIOR)
+    assert not returns(NAMES, DEC10, DEC10, PRIOR)
+    assert not returns(NAMES, {"ua": 0.2, "q0": 0.4}, DEC10, PRIOR)
+    # past the prior to the other side counts by its distance
+    assert returns(("q0",), {"q0": 0.2}, {"q0": 0.5}, PRIOR)
+    assert not returns(("q0",), {"q0": 0.1}, {"q0": 0.5}, PRIOR)
 
 
 def test_the_free_rise_is_q0_over_ua():
@@ -354,3 +403,24 @@ def test_the_held_out_days_are_the_last_valid_window_days_and_left_out_of_the_fi
     )
     full = shadow.refit(job.prior, data, job.cfg, TODAY, skip_days=skip)
     assert out["params"] != {n: full["params"][n] for n in ("ua", "q0")}
+
+
+@pytest.mark.parametrize("back", [0.05, 0.0])
+def test_the_job_lets_a_fit_back_toward_the_prior_in(tmp_path, monkeypatch, back):
+    job = _guarded_job(tmp_path, holdout_days=7, return_gain=back)
+    ua, q0 = SEASON["ua"], SEASON["q0"]
+    kept = {"ua": 2.4 * ua, "q0": 5.0 * q0}
+    job.model["params"] = {**SEASON, **kept}
+    tested = {"ua": 1.8 * ua, "q0": 2.3 * q0}
+    held_ua = {"params": {"ua": kept["ua"], "q0": 4.5 * q0}, "rmse_k": 0.462, "gain": 0.066}
+    result = {**DEC17, "params": tested, "held_ua": held_ua, "rmse_k": 0.417, "kept_rmse_k": 0.495}
+    result |= {"days": 7, "first": "2026-12-10", "last": "2026-12-16"}
+    monkeypatch.setattr(shadow, "holdout_check", lambda *a, **k: result)
+    fit = {"ua": 1.77 * ua, "q0": 1.87 * q0}
+    model = {"params": {**SEASON, **fit}, "reestimated": ["ua", "q0"], "window": {}}
+    assert job._plausible(model, None, TODAY, T0, ()) is (back > 0)
+    if back:
+        assert {n: model["params"][n] for n in NAMES} == tested
+        assert model["guard_holdout"]["choice"] == "joint"
+    else:
+        assert job.refit_rejected["holdout"] == result
