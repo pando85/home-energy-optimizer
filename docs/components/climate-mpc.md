@@ -234,6 +234,6 @@ the water (a warm-up at a higher offset) as costlier than it is.
 2026-12-17: the live plan's forecast is on the sensor's basis (`climate_shadow.outdoor_fill.horizon_offset`,
 [outdoor-temperature](outdoor-temperature.md#plan-forecast-on-the-sensor-basis-2026-12-17)), so it no longer heats for
 a house 0.8 K colder than measured at 24 h; about 9 % less electricity in a five-day replay. Not the MPC config: same
-lineage. Stays `stale`.
+lineage. Deployed 2026-12-17 (0.25.1), offset +3.5 K at the deploy. Stays `stale`.
 2026-12-17: the refit guard accepts a tested fit back toward the prior with a 5 % gain
 ([ADR-0010 amendment](../adr/0010-vacation-mode.md#amendment-2026-12-17-a-way-back-toward-the-prior)). Stays `stale`.

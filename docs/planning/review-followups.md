@@ -7,8 +7,8 @@ history).
 ## Open
 
 - **Climate refit back toward the prior (2026-12-17).** The first weekly refit under the 12-14 guard was rejected
-  (gain 15.8 %, 20 % needed) and kept the 12-10 model; `refit_guard.return_gain` now accepts it. Check the next
-  weekly refits: `guard_holdout.choice`, the gauge `climate_shadow_model_free_rise_kelvin` (about 5 K expected, 8.15 K
+  (gain 15.8 %, 20 % needed) and kept the 12-10 model; with `refit_guard.return_gain` (0.25.1) it shipped `ua` 0.144, `q0` 0.745. Check the next
+  weekly refits: `guard_holdout.choice`, the gauge `climate_shadow_model_free_rise_kelvin` (5.15 K at the deploy, 8.15 K
   before, 4.0 K prior) and that the 24 h air error did not grow. See the
   [ADR-0010 amendment](../adr/0010-vacation-mode.md#amendment-2026-12-17-a-way-back-toward-the-prior).
 - **Heat-pump plan calibration factor in the battery load forecast.** 0.81 at the 0.24.1 deploy (3-day window,
@@ -19,12 +19,18 @@ history).
   window ratio 1.004 (the prior's table 1.057); `battery_optimizer_climate_shadow_cop_live` 1. Check that the
   weekly refit keeps `refitted: true` in `/status` `climate_shadow.cop.refit` and that the heat-pump plan
   calibration factor (0.83 right after the deploy) moves toward 1.0.
-- **Plan forecast on the sensor's basis (2026-12-17).** Check after a week: `inputs.horizon_offset_k` of the
+- **Plan forecast on the sensor's basis (0.25.1, deployed 2026-12-17).** The first 24 h plan fell from 8.4 to 4.1 kWh
+  for the same slot (milder weather, the new model, and stored heat used up), far more than the replay's 9 %, so look
+  at the hall on the first mornings. Check after a week: `inputs.horizon_offset_k` of the
   decisions, the hall's share of the day window below 24.5 degC (none from 12-11 to 12-17; 2.7 % expected from the
   replay), heat-pump kWh per degree-day (about 9 % less expected) and the calibration factor. Rollback
   `climate_shadow.outdoor_fill.horizon_offset: false`. A vacation still plans on the raw forecast: replay its warm-up
   with the offset before changing that. See
   [outdoor-temperature](../components/outdoor-temperature.md#plan-forecast-on-the-sensor-basis-2026-12-17).
+- **Decisions carry the wrong `prior_id` since 0.25.0 (fix in PR #203, owner to decide).** The id is taken after the
+  weekly COP table is swapped in, so it changes at every COP refit (`698acf19acce`, then `a17967b5301a`, instead of
+  `2311c010392f`). Their scores are left out of the gate, and a restart does not take up the last plan: 21 s in the
+  safe state at the 0.25.1 deploy. The records already written need an alias to count.
 - **Section B provisional reading (2026-12-15, `climate-regime-report`).** UNDETERMINED: 12 of 28 valid days
   (the vacation days are out). Provisional FAILs for the owner to weigh: heat-pump electricity per degree-day
   about 2.2 times S3's (band-matched), hall_kitchen below its 24.5 degC day minimum 23 % of the day window (0 %
