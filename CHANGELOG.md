@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.25.1](https://github.com/pando85/home-energy-optimizer/tree/v0.25.1) - 2026-12-17
+
+### Fixed
+
+- climate: Plan on the sensor's outdoor basis ([07e7092](https://github.com/pando85/home-energy-optimizer/commit/07e7092da5c7e5eee034b2b9b6b7774f4e3e3465))
+- climate: Let the refit return toward the prior ([a763dec](https://github.com/pando85/home-energy-optimizer/commit/a763dec70630a3961f5e9d80fcea403b786c192f))
+
+### Documentation
+
+- components: Record the 0.25.0 deploy and the first section B reading ([a1d18a7](https://github.com/pando85/home-energy-optimizer/commit/a1d18a72e7297743f2c3d74618620171449c183d))
+
 ## [v0.25.0](https://github.com/pando85/home-energy-optimizer/tree/v0.25.0) - 2026-12-15
 
 ### Added
