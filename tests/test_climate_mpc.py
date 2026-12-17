@@ -8,7 +8,14 @@ import numpy as np
 import pytest
 
 from battery_optimizer.climate.cop import COP_MODEL_VERSION, CopModel
-from battery_optimizer.climate.mpc import MpcProblem, PlanSettings, plan, solve, space_starts
+from battery_optimizer.climate.mpc import (
+    MpcProblem,
+    PlanSettings,
+    build_problem,
+    plan,
+    solve,
+    space_starts,
+)
 from battery_optimizer.climate.mpc_model import Exogenous, MpcModel, water_levels
 
 T = 24
@@ -331,3 +338,56 @@ def test_a_failed_solve_returns_an_empty_plan_not_an_exception():
     assert p.result.status in {"time_limit", "error", "infeasible", "optimal", "gap"}
     if not p.result.ok:
         assert p.on.sum() == 0 and np.isnan(p.elec_kwh).all()
+
+
+def _levels(min_output_kw: float, x: float) -> tuple[np.ndarray, np.ndarray]:
+    """The allowed levels and the heat table of one decision on the one-state model at *x*."""
+    model = OneStateModel()
+    ex = _exogenous(15.0)  # curve 25 degC: levels 25 to 28, heat 0.5 * (water - x)
+    x_ref = np.full((T, 1), x)
+    p, _ = build_problem(
+        model,
+        np.array([x]),
+        ex,
+        np.full((1, T), np.nan),
+        np.zeros(T, bool),
+        _cop(),
+        _settings(min_output_kw=min_output_kw),
+        x_ref,
+    )
+    return p.allowed, p.heat
+
+
+def test_a_level_below_the_minimum_output_is_not_a_choice():
+    allowed, heat = _levels(0.0, 21.0)
+    assert allowed.all() and np.allclose(heat[0], [2.0, 2.5, 3.0, 3.5])
+    allowed, heat = _levels(2.6, 21.0)
+    assert not allowed[:, :2].any() and allowed[:, 2:].all()
+    assert (heat[allowed] >= 2.6).all()
+
+
+def test_a_slot_below_the_minimum_at_every_level_keeps_the_one_with_the_most_heat():
+    allowed, heat = _levels(2.6, 23.5)  # heat 0.75 to 2.25 kW: no level reaches 2.6
+    assert allowed[:, 3].all() and not allowed[:, :3].any()
+    model = OneStateModel()
+    minimum = np.full((1, T), np.nan)
+    minimum[0, 12:] = 24.0
+    p = plan(
+        model,
+        np.array([23.5]),
+        _exogenous(15.0),
+        minimum,
+        np.zeros(T, bool),
+        _cop(),
+        _settings(min_output_kw=2.6),
+    )
+    assert p.result.ok and (p.on > 0).any()
+
+
+def test_the_shipped_config_plans_with_the_measured_minimum_output():
+    from pathlib import Path
+
+    from battery_optimizer.climate.mpc_config import load_mpc_config
+
+    cfg = load_mpc_config(Path(__file__).resolve().parents[1] / "config" / "climate-mpc.yaml")
+    assert PlanSettings.from_config(cfg).min_output_kw == 2.5

@@ -27,10 +27,16 @@ history).
   `climate_shadow.outdoor_fill.horizon_offset: false`. A vacation still plans on the raw forecast: replay its warm-up
   with the offset before changing that. See
   [outdoor-temperature](../components/outdoor-temperature.md#plan-forecast-on-the-sensor-basis-2026-12-17).
-- **Decisions carry the wrong `prior_id` since 0.25.0 (fix in PR #203, owner to decide).** The id is taken after the
-  weekly COP table is swapped in, so it changes at every COP refit (`698acf19acce`, then `a17967b5301a`, instead of
-  `2311c010392f`). Their scores are left out of the gate, and a restart does not take up the last plan: 21 s in the
-  safe state at the 0.25.1 deploy. The records already written need an alias to count.
+- **Decisions' `prior_id` fixed (PR #203, ships with the cycling fix).** From the COP refit of 2026-12-15 to that
+  deploy the decisions carry `698acf19acce` or `a17967b5301a` instead of `2311c010392f`; no alias: the cycling fix
+  changes the MPC config hash, so that lineage ends at the same deploy anyway. Check after it: new decisions carry
+  `2311c010392f` and a restart republishes the last plan (no `no_plan` fallback in the log).
+- **Compressor cycling (2026-12-17).** 21.1 starts a day on 3 to 16 December; the plan now leaves out water levels
+  below the 2.5 kW minimum output (`machine.min_output_kw`) and the actuator does not lower the target during a run
+  (`hold_water_while_running`). Check after a week: starts per day (8 simulated), the median run (32 min before),
+  holds `water_running` in the actuator records, the hall's day-window comfort and kWh per degree-day. Rollback:
+  `min_output_kw: 0` (an override of `climate-mpc.yaml`) and `hold_water_while_running: false`. See
+  [heat-pump-controller](../components/heat-pump-controller.md#compressor-cycling-2026-12-17).
 - **Section B provisional reading (2026-12-15, `climate-regime-report`).** UNDETERMINED: 12 of 28 valid days
   (the vacation days are out). Provisional FAILs for the owner to weigh: heat-pump electricity per degree-day
   about 2.2 times S3's (band-matched), hall_kitchen below its 24.5 degC day minimum 23 % of the day window (0 %

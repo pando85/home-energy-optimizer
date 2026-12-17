@@ -12,7 +12,10 @@ Formulation (``T`` slots, ``K`` water levels, ``n`` states, ``R`` rooms):
   water decision is ``K`` (default 4) binaries per slot instead of 16 integer temperatures; the
   curve already carries the weather compensation and the offset is what the optimiser trades
   (more heat per slot against a lower COP).  ``on[t] = sum_k z[t, k] <= 1``; ``z = 0`` in DHW slots
-  and for a level that duplicates a lower one after clamping.
+  and for a level that duplicates a lower one after clamping.  A level whose heat along the
+  reference is below the compressor's minimum output (``machine.min_output_kw``) is no choice
+  either: the floor cannot take it, so the unit would stop on its own thermostat and cycle; a slot
+  that would lose every level keeps the one with the most heat.
 * Heat and electricity of a level are parameters of the slot: ``Q[t, k]`` from the model's heat
   table along a reference trajectory and ``E[t, k]`` from the COP model at that water temperature
   and the slot's outdoor temperature.  The first reference is the free-running house (no heat);
@@ -94,6 +97,8 @@ class PlanSettings:
     time_limit_s: float
     mip_rel_gap: float
     relinearize_iterations: int
+    #: The compressor's lowest steady heat output (kW); 0: every level is a choice.
+    min_output_kw: float = 0.0
 
     @classmethod
     def from_config(cls, cfg) -> PlanSettings:
@@ -111,6 +116,7 @@ class PlanSettings:
             time_limit_s=float(cfg.solver.time_limit_s),
             mip_rel_gap=float(cfg.solver.mip_rel_gap),
             relinearize_iterations=int(cfg.solver.relinearize_iterations),
+            min_output_kw=float(m.min_output_kw),
         )
 
 
@@ -374,6 +380,20 @@ class Plan:
     chosen: int = -1
 
 
+def _min_output(allowed: np.ndarray, heat: np.ndarray, q_min: float) -> np.ndarray:
+    """*allowed* without the levels whose heat is below the compressor's minimum output *q_min*:
+    the floor cannot take what the unit makes at its minimum there, so it stops on its own
+    thermostat within minutes and starts again (the cycling of 2026-12).  A slot that would lose
+    every level keeps its one with the most heat, so a run in progress or a comfort need can still
+    be planned there."""
+    keep = allowed & (heat >= q_min)
+    lost = np.flatnonzero(allowed.any(axis=1) & ~keep.any(axis=1))
+    if lost.size:
+        top = np.argmax(np.where(allowed, heat, -np.inf), axis=1)
+        keep[lost, top[lost]] = True
+    return keep
+
+
 def build_problem(
     model: MpcModel,
     x0: np.ndarray,
@@ -396,6 +416,8 @@ def build_problem(
     heat = model.heat_table(x_ref, ex, water)
     elec = _electricity(cop_model, heat, water, ex.t_out)
     allowed = distinct & np.isfinite(heat) & np.isfinite(elec)
+    if settings.min_output_kw > 0.0:
+        allowed = _min_output(allowed, heat, settings.min_output_kw)
     a, b_q = model.dynamics()
     c, off = model.room_outputs(ex.local_hour)
     terminal_value = 0.0

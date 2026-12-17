@@ -535,6 +535,7 @@ CLIMATE_ACTUATION_DOMAINS: dict[str, str] = {
     "heating_mode": "sensor",
     "water_request": "sensor",
     "legacy_enable": "input_boolean",
+    "compressor_frequency": "sensor",
 }
 
 _DEFAULT_CLIMATE_ROOMS = {
@@ -550,7 +551,8 @@ class ClimateActuationEntities:
 
     Written (live mode only): the heat-mode select (``Heat+DHW`` / ``DHW``), the Z1 water-target
     helper (integers 20 to 35, direct mode) and the heartbeat helper.  Only read: the unit's
-    observed operating mode, its ``Heating_Mode`` (1 = direct, 0 = curve), its Z1 request, the
+    observed operating mode, its ``Heating_Mode`` (1 = direct, 0 = curve), its Z1 request, its
+    compressor frequency (above 0: a run in progress, the water target is not lowered), the
     legacy controller's enable toggle, the thermostats (``current_temperature``) and the optional
     per-room comfort-floor helpers ``<floor_helper_prefix><room>``.  The owner's select is
     ``climate_shadow.entities.mode``.
@@ -563,6 +565,7 @@ class ClimateActuationEntities:
     heating_mode: str = "sensor.aquarea_heating_mode"
     water_request: str = "sensor.aquarea_z1_heat_request_temperature"
     legacy_enable: str = "input_boolean.appdaemon_climate_enable"
+    compressor_frequency: str = "sensor.aquarea_compressor_frequency"
     #: Comfort room -> thermostat entity (the rooms of the plan and of the preregistered gate).
     rooms: Mapping[str, str] = field(default_factory=lambda: dict(_DEFAULT_CLIMATE_ROOMS))
     floor_helper_prefix: str = "input_number.comfort_floor_"
@@ -611,6 +614,9 @@ class ClimateActuationSettings:
     #: While heating runs the water target moves only when the desired one is more than this many K
     #: beyond the 1 K step from the written one (1: a difference of 2 K or more); 0 turns it off.
     water_hysteresis_k: float = 1.0
+    #: While the compressor runs a plan never lowers the water target (the lower request would end
+    #: the run on the unit's thermostat); the safe state still writes.  False: the old behaviour.
+    hold_water_while_running: bool = True
 
 
 @dataclass(frozen=True)
@@ -1677,6 +1683,7 @@ _CLIMATE_ACTUATION_KEYS = (
     "room_max_age_s",
     "ha_restart_grace_s",
     "water_hysteresis_k",
+    "hold_water_while_running",
 )
 _CLIMATE_ACTUATION_ENTITY_KEYS = (*CLIMATE_ACTUATION_DOMAINS, "rooms", "floor_helper_prefix")
 _FLOOR_PREFIX = re.compile(r"^input_number\.[a-z0-9_]*_$")
@@ -1773,6 +1780,10 @@ def _parse_climate_actuation(
         room_max_age_s=num("room_max_age_s"),
         ha_restart_grace_s=num("ha_restart_grace_s", allow_zero=True),
         water_hysteresis_k=num("water_hysteresis_k", allow_zero=True),
+        hold_water_while_running=_bool(
+            raw.get("hold_water_while_running", defaults.hold_water_while_running),
+            f"{name}.hold_water_while_running",
+        ),
     )
     if settings.ha_restart_grace_s > MAX_CLIMATE_RESTART_GRACE_S:
         raise ValueError(

@@ -52,6 +52,9 @@ machine:
   water_min_c: 20
   water_max_c: 35
   start_penalty_kwh: 0.1 # kWh-equivalent per compressor start (cycling losses, see cop-model)
+  # the compressor's lowest steady heat output (kW, 2.1 to 2.9 measured): a water level the floor
+  # cannot take at that output is not planned (the unit would stop on its own thermostat and cycle)
+  min_output_kw: 2.5
 
 # --- water temperature: software curve plus a discrete offset ------------------------------------
 water:
