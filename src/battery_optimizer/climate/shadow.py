@@ -1102,6 +1102,7 @@ def decide(
 
     *cop_model* replaces the prior's electricity model in the plan (the weekly live refit of its
     lift table, :func:`refit_cop`); ``None`` plans with the prior's."""
+    prior_id = sp.prior_id  # the lineage: the id hashes the COP model, so taken before the swap
     if cop_model is not None:
         sp = replace(sp, cop_model=cop_model)
     if not 1 <= min_observer_slots <= WARMUP_SLOTS:
@@ -1186,7 +1187,7 @@ def decide(
         "midnight": bool(t0 == d.days[int(d.day_of_slot[t0])][1]),
         "regime": inputs.regime,
         "regime_state": inputs.regime_state,
-        "prior_id": sp.prior_id,
+        "prior_id": prior_id,
         "model_hash": model_rec["model_hash"],
         "model_params": dict(model_rec["params"]),
         "mpc_config_sha256": cfg.sha256,

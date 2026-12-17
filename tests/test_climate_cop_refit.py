@@ -216,3 +216,23 @@ def test_the_plan_reads_the_cop_model_it_is_given(monkeypatch):
     tv._decide(tv.VacationRead(None, None))
     # the same heat at half the COP: the plan's electricity rises
     assert seen[1] > 1.5 * seen[0] > 0
+
+
+def test_a_refitted_cop_model_keeps_the_decisions_lineage(monkeypatch):
+    import test_climate_vacation as tv
+
+    seen = []
+    real = shadow.decide
+    halved = replace(cop(), lift_table=tuple((lo, c / 2, n) for lo, c, n in cop().lift_table))
+
+    def spy(sp, *a, **kw):
+        rec = real(sp, *a, **{**kw, "cop_model": halved})
+        seen.append((sp, rec))
+        return rec
+
+    monkeypatch.setattr(shadow, "decide", spy)
+    tv._decide(tv.VacationRead(None, None))
+    ((sp, rec),) = seen
+    # the id hashes the COP model, so the swapped prior has another one
+    assert replace(sp, cop_model=halved).prior_id != sp.prior_id
+    assert rec["prior_id"] == sp.prior_id
