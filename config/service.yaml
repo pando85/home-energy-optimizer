@@ -552,6 +552,9 @@ climate_shadow:
   # no override ships parameters more than max_override_deviation (a fraction of |prior|, 0: no
   # cap) from the prior.  Rollback of each: ship_tested: false, hold_ua_check: false,
   # max_override_deviation: 0.
+  # Amendment 2026-12-17: a checked fit nearer the prior than the kept parameters (none further from
+  # it) needs only return_gain in place of min_holdout_gain and joint_margin, so parameters an
+  # earlier override moved far out can come back.  Rollback: return_gain: 0.
   refit_guard:
     enabled: true
     max_change: 0.5
@@ -563,6 +566,7 @@ climate_shadow:
     hold_ua_check: true
     joint_margin: 0.1
     max_override_deviation: 4.0
+    return_gain: 0.05
   # Outdoor fill of the live history (shadow.fill_outdoor, outdoor-temperature component page): where
   # the debiased sensor series is unknown before the decision (a compressor run longer than 6 h, or
   # the run in progress) it reads the archived forecast (the newest record issued before the slot,

@@ -35,6 +35,13 @@ the next three unseen days the tested fit predicted a third better (pooled RMSE 
 * ``max_override_deviation``: an outer cap no override passes (a fraction of ``|prior|``, 0: none);
   the bounds measure from the last accepted refit, so without it a run of overrides could drift
   without limit.
+
+Amendment 2026-12-17 (a way back): the bounds are symmetric, so parameters an override moved far
+out were protected against the fit that undoes it.  The 12-10 model (``q0`` +403 % from the prior,
+past the outer cap added after it) stayed on 12-17 although the tested fit (+130 %) predicted the
+unseen days 16 % better.  A fit of the check that is **nearer the prior** than the kept parameters
+(:func:`returns`) needs only ``return_gain`` (0: off, the same gains as any other fit) in place of
+both ``min_holdout_gain`` and ``joint_margin``.
 """
 
 from __future__ import annotations
@@ -42,7 +49,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-__all__ = ["RefitGuard", "check", "holdout_choice", "override_check"]
+__all__ = ["RefitGuard", "check", "holdout_choice", "override_check", "returns"]
 
 
 @dataclass(frozen=True)
@@ -68,6 +75,9 @@ class RefitGuard:
     joint_margin: float = 0.1
     #: Largest distance of an override from the prior, as a fraction of ``|prior|`` (0: no cap).
     max_override_deviation: float = 4.0
+    #: Smallest relative RMSE gain, over the kept parameters and over the ``ua``-held fit, of a fit
+    #: nearer the prior than the kept parameters (0: no exception).
+    return_gain: float = 0.05
 
 
 def check(
@@ -102,10 +112,39 @@ def check(
     return reasons
 
 
-def holdout_choice(guard: RefitGuard, result: Mapping[str, object]) -> str | None:
+def returns(
+    names: Sequence[str],
+    fit: Mapping[str, float],
+    kept: Mapping[str, float],
+    prior: Mapping[str, float],
+) -> bool:
+    """Whether *fit* is nearer *prior* than *kept*: no parameter further from it and at least one
+    nearer (relative distance, with a tolerance for a parameter held at the kept value)."""
+    nearer = False
+    for name in names:
+        base = float(prior[name])
+        scale = max(abs(base), 1e-9)
+        new = abs(float(fit[name]) - base) / scale
+        old = abs(float(kept[name]) - base) / scale
+        if new > old + 1e-9:
+            return False
+        nearer = nearer or new < old - 1e-9
+    return nearer
+
+
+def holdout_choice(
+    guard: RefitGuard,
+    result: Mapping[str, object],
+    names: Sequence[str] = (),
+    kept: Mapping[str, float] | None = None,
+    prior: Mapping[str, float] | None = None,
+) -> str | None:
     """Which fit of the held-out check *result* (:func:`.shadow.holdout_check`) overrides the
     bounds: ``"joint"`` (the re-estimated parameters together), ``"held_ua"`` (``ua`` held at the
-    kept value, the rest refitted) or ``None`` (the rejection stands)."""
+    kept value, the rest refitted) or ``None`` (the rejection stands).
+
+    With *names*, *kept* and *prior*, a fit that :func:`returns` toward the prior needs only
+    ``return_gain``."""
     origins = result.get("origins")
     if not isinstance(origins, int) or origins < guard.min_holdout_origins:
         return None
@@ -114,17 +153,25 @@ def holdout_choice(guard: RefitGuard, result: Mapping[str, object]) -> str | Non
         g = None if r is None else r.get("gain")
         return float(g) if isinstance(g, float | int) else None
 
+    def needed(r: Mapping[str, object], usual: float) -> float:
+        params = r.get("params")
+        if guard.return_gain <= 0 or not names or kept is None or prior is None:
+            return usual
+        if not isinstance(params, Mapping) or not returns(names, params, kept, prior):
+            return usual
+        return min(usual, guard.return_gain)
+
     joint = gain(result)
     held = result.get("held_ua") if guard.hold_ua_check else None
     held = held if isinstance(held, Mapping) else None
     held_gain = gain(held)
-    joint_ok = joint is not None and joint >= guard.min_holdout_gain
-    if held_gain is None:  # no alternative fit (off, or it failed): the joint fit alone decides
+    joint_ok = joint is not None and joint >= needed(result, guard.min_holdout_gain)
+    if held is None or held_gain is None:  # no alternative fit (off, or it failed)
         return "joint" if joint_ok else None
     over = result.get("gain_over_held_ua")
-    if joint_ok and isinstance(over, float | int) and over >= guard.joint_margin:
+    if joint_ok and isinstance(over, float | int) and over >= needed(result, guard.joint_margin):
         return "joint"
-    return "held_ua" if held_gain >= guard.min_holdout_gain else None
+    return "held_ua" if held_gain >= needed(held, guard.min_holdout_gain) else None
 
 
 def override_check(

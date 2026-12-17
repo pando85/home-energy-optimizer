@@ -1311,6 +1311,7 @@ _REFIT_GUARD_KEYS = (
     "hold_ua_check",
     "joint_margin",
     "max_override_deviation",
+    "return_gain",
 )
 _TELEMETRY_KEYS = ("enabled", "max_age_minutes", "entities")
 _VACATION_KEYS = (
@@ -1429,6 +1430,9 @@ def _parse_refit_guard(raw: Mapping[str, Any]) -> RefitGuard:
             f"service config: {name}.joint_margin must be below 1 and "
             "max_override_deviation at most 20"
         )
+    back = _positive(raw.get("return_gain", d.return_gain), f"{name}.return_gain", allow_zero=True)
+    if back >= 1.0:
+        raise ValueError(f"service config: {name}.return_gain must be below 1")
     return RefitGuard(
         enabled=_bool(raw.get("enabled", d.enabled), f"{name}.enabled"),
         max_change=change,
@@ -1442,6 +1446,7 @@ def _parse_refit_guard(raw: Mapping[str, Any]) -> RefitGuard:
         hold_ua_check=_bool(raw.get("hold_ua_check", d.hold_ua_check), f"{name}.hold_ua_check"),
         joint_margin=margin,
         max_override_deviation=cap,
+        return_gain=back,
     )
 
 

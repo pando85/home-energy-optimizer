@@ -932,9 +932,11 @@ class ClimateShadowJob:
                 skip_days=skip,
                 hold_ua=guard.hold_ua_check,
             )
-            choice = refit_guard.holdout_choice(guard, holdout)
+            names = tuple(model["reestimated"])
+            choice = refit_guard.holdout_choice(
+                guard, holdout, names, last, self.prior.prior.params
+            )
             if choice is not None:
-                names = tuple(model["reestimated"])
                 tested = holdout["params"] if choice == "joint" else holdout["held_ua"]["params"]
                 ship_tested = guard.ship_tested or choice == "held_ua"
                 shipped = {**model["params"], **tested} if ship_tested else model["params"]

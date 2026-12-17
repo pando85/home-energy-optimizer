@@ -97,3 +97,5 @@ gate, nor the B2 scoring.
 
 **parked, and stale for any future fit** (2026-11-18: the optimizer now writes the water target (20 to 35 degC) and the heat mode, so the apparent UA and the permission lever change, [regime log](regime-log.md); parked 2026-10-30, unchanged by B0 on 2026-10-31). Nothing acts on it; the battery side does not depend on it.
 B0's candidate is under its predeclared evaluation in the B2 shadow (running since 2026-10-31); un-park only on that verdict.
+2026-12-17: the weekly re-estimation may return toward the prior on a 5 % held-out gain (`refit_guard.return_gain`,
+[ADR-0010 amendment](../adr/0010-vacation-mode.md#amendment-2026-12-17-a-way-back-toward-the-prior)).

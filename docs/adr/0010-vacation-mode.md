@@ -781,3 +781,28 @@ shipped one. The joint `ua`/`q0` move was real: it beat the fit that moves the g
 The check costs one more fit and one more observer run, on rejected days only. Rollback: `ship_tested: false`,
 `hold_ua_check: false`, `max_override_deviation: 0`. The model in force (12-10) is not refitted by this change;
 the next weekly refit (12-17) is the first to go through it.
+
+## Amendment 2026-12-17 (a way back toward the prior)
+
+**Found.** The weekly refit of 2026-12-17 was rejected and the 12-10 model stayed in force (`ua` 0.194, `q0` 1.585,
+free rise 8.2 K), although `q0` is +403 % from the prior, past the cap the 12-14 amendment added after it. The held-out
+check on the 7 days up to 12-16 (103 origins):
+
+| Parameters | `ua` | `q0` | Free rise (K) | Gain over the kept parameters |
+|---|---|---|---|---|
+| kept (12-10) | 0.194 | 1.585 | 8.2 | - |
+| held-out fit, as tested | 0.143 | 0.725 | 5.1 | 15.8 % (9.9 % over the `ua`-held fit) |
+| `ua` held, `q0` refitted | 0.194 | 1.424 | 7.3 | 6.6 % |
+
+The bounds and the gains (20 %, and 10 % over the `ua`-held fit) are symmetric: they protect parameters an override
+moved far out against the fit that undoes it.
+
+**Decision** (`climate_shadow.refit_guard.return_gain` 0.05, on by default): a fit of the held-out check that is
+**nearer the prior** than the kept parameters (no re-estimated parameter further from it, at least one nearer) needs
+only this gain, in place of `min_holdout_gain` and of `joint_margin`. It must still predict the unseen days better,
+on at least `min_holdout_origins` origins, and the outer cap stands. A fit away from the prior, or nearer in one
+parameter and further in the other (a slide along the `ua`/`q0` valley), is judged as before.
+
+The recorded 12-17 check then ships the tested fit; the rejected refits before 12-10 have no held-out record and are
+not affected. In the five-day replay the fit adds accuracy (24 h RMSE on measured weather 0.39 to 0.32 K), not
+savings. Rollback: `return_gain: 0`.
