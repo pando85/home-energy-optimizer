@@ -46,3 +46,8 @@ history).
 - **Battery charge shortfall (not worked on yet).** Slots planned at 2 kW or more delivered about 67 % of plan;
   the battery ran at 47 to 53 degC with the temperature charge limit on. Ranked second in the 2026-12-14
   review. See [thermal-derate-aware planning](thermal-derate-aware-planning.md).
+- **Omnibattery 2.0.1 (in effect since 2026-12-22 about 10:19 local; entities, bounds and guard verified after the restart).**
+  Check the full charges on 2.x (the first is eligible from 2026-12-30): each should end `done` with a balance reading.
+  A `failed_reached_unmeasured` followed within 3 days by `failed_unacknowledged` means we hit the
+  [skipped retry](../known-issues.md#omnibattery-2x-may-skip-a-full-charge-retry): apply the fix described there.
+  If they all end `done`, close this item.
