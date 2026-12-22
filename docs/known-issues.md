@@ -321,6 +321,23 @@ not depend on HA. See ADR-0007.
   of the plan before that change) the checkpoint sits at the end of the cheapest block. The config refuses a
   `shortfall_penalty_eur_per_kwh` that the dwell cost over the longest horizon could outweigh.
 
+### Omnibattery upgrades: what to check
+
+Learned from the 2.0.1 upgrade (2026-12-22):
+
+- **HACS only replaces the files; the old version runs until Home Assistant restarts.** The `version` in `manifest.json`
+  is the installed one, not the running one. The config entry version in `.storage/core.config_entries` shows whether a
+  migration ran (16 before, 22 after).
+- **Read the source diff before the restart**, not only the breaking-changes list: the 3-day skip below was further down
+  the release notes. A migrated config entry cannot go back without a snapshot from before the restart.
+- **After the restart wait for the sensors.** The numbers and switches came back about 10 s before
+  `integration_status` and `non_responsive_batteries`; until then the actuator reports `safe_idle_failed` and readback
+  timeouts, which clear by themselves.
+- **`integration_status` can be wrong for some minutes after a restart.** It read `charging` for about 4 minutes while the
+  battery discharged 1012 W with `allow_charge` off: Omnibattery starts its PD state from the grid error, not from the
+  battery's power, and corrects it when the load leaves the deadband (1.6 has the same code). `sensor.venus_ac_power` is
+  the truth.
+
 ### Omnibattery 2.x may skip a full-charge retry
 
 Status: **possible, not observed; no code change (2026-12-22).** Found by reading the v2.0.1 source.
