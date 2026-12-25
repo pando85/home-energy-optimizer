@@ -245,6 +245,14 @@ feature was enabled at load, the same 28 `integration_status` values, delay-swit
 change, the `weekly_refill_hold` / `weekly_full_hold` discharge blockers, acts only with dynamic pricing on and a weekly slot
 pending (`pricing/engine.py`), which this installation never has (price features off), so it does not apply.
 
+**Update 2026-12-22 (v2.0.1, running since that day; contract read from its source).** One contract changed: **a battery that read
+SOC 100 on one of the 3 days before the target day is skipped** (`skips`, `fleet_skips`; the state is "Skipped",
+`integration_status` never becomes `weekly_full_charge`, so an arming ends `failed_unacknowledged`). The cadence (at least
+5 days) never meets it, but a retry the day after a run that reached 100 without a reading would: a possible problem, not
+seen yet and not fixed ([known issues](../known-issues.md#omnibattery-2x-may-skip-a-full-charge-retry)). Unchanged: the entity ids, the seven day options, the overnight extension, the V3's
+software ceiling, completion at SOC 100 and the `weekly_full_charge` status. New status values (`high_price_discharge`,
+`time_slot_floor_hold`) belong to features that are off here; the guard holds safe idle on them.
+
 Read-only study of `control/weekly_full_charge.py`, `__init__.py`, `switch.py`, `select.py`, `sensor.py` and
 `control/max_soc_charge.py` of the integration as installed. Nothing was written to Home Assistant.
 

@@ -321,11 +321,52 @@ not depend on HA. See ADR-0007.
   of the plan before that change) the checkpoint sits at the end of the cheapest block. The config refuses a
   `shortfall_penalty_eur_per_kwh` that the dwell cost over the longest horizon could outweigh.
 
+### Omnibattery upgrades: what to check
+
+Learned from the 2.0.1 upgrade (2026-12-22):
+
+- **HACS only replaces the files; the old version runs until Home Assistant restarts.** The `version` in `manifest.json`
+  is the installed one, not the running one. The config entry version in `.storage/core.config_entries` shows whether a
+  migration ran (16 before, 22 after).
+- **Read the source diff before the restart**, not only the breaking-changes list: the 3-day skip below was further down
+  the release notes. A migrated config entry cannot go back without a snapshot from before the restart.
+- **After the restart wait for the sensors.** The numbers and switches came back about 10 s before
+  `integration_status` and `non_responsive_batteries`; until then the actuator reports `safe_idle_failed` and readback
+  timeouts, which clear by themselves.
+- **`integration_status` can be wrong for some minutes after a restart.** It read `charging` for about 4 minutes while the
+  battery discharged 1012 W with `allow_charge` off: Omnibattery starts its PD state from the grid error, not from the
+  battery's power, and corrects it when the load leaves the deadband (1.6 has the same code). `sensor.venus_ac_power` is
+  the truth.
+
+### Omnibattery 2.x may skip a full-charge retry
+
+Status: **possible, not observed; no code change (2026-12-22).** Found by reading the v2.0.1 source.
+
+Omnibattery 2.x skips the weekly run of a battery that read SOC 100 on one of the 3 days before the target day. If a
+run reaches 100 but no balance reading arrives within `settle_timeout_s` (300 s), the scheduler records
+`failed_reached_unmeasured` and may retry the next day. Omnibattery would skip that retry: `integration_status` never
+becomes `weekly_full_charge` and the run ends `failed_unacknowledged`. Three failures in a row pause the rule for
+`failure_pause_days` (5). The effect is false alerts and a delayed full charge, no harm to the battery.
+
+Up to 2026-12-22 no run had failed: the only completed live run (2026-12-05, on 1.6) got its reading about 10 s before
+it was recorded `done`.
+
+- **How to recognise it:** in `service/v1/full_charge/`, an outcome `failed_reached_unmeasured` followed within 3 days by
+  `failed_unacknowledged`.
+- **Fix if it happens:** in `service/full_charge.py` `_may_try`, wait 3 more days after a failed run whose
+  `soc_peak_pct` is 100.
+
 ### Omnibattery `backup_mode` and the backup off-grid threshold
 
 Status: **closed 2026-11-12, not a bug: configuration. `number.venus_backup_offgrid_threshold` stays at 500 W
 (intended permanent setting). The supervised grid-loss test is open, reframed to verify outage behaviour with
 500 W.**
+
+**Omnibattery 2.0 removes the threshold (contract read from the v2.0.1 source, 2026-12-22).** The upgrade deletes
+`number.venus_backup_offgrid_threshold`: a load on the backup port no longer takes a battery out of automatic
+control, and only a Huawei inverter can still report `backup_mode`. The incident below cannot recur there and there
+is nothing to configure. As with 500 W, an outage does not show in `integration_status`, so the grid-loss test stays
+open. The rest of this section applies to 1.6 and earlier.
 
 **Upstream clarification (2026-11-12, maintainer ffunes on ffunes/Omnibattery#660).** The threshold is a
 configuration knob, not a workaround. Omnibattery's `backup_mode` exclusion is designed for whole-house backup,
