@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.26.0](https://github.com/pando85/home-energy-optimizer/tree/v0.26.0) - 2026-12-29
+
+### Added
+
+- dhw: Implement DHW force control with price-based scheduling ([12df4f4](https://github.com/pando85/home-energy-optimizer/commit/12df4f4fd77b483ac55265be8b3a90baf0ea469e))
+
+### Documentation
+
+- components: Record the 0.25.2 deploy ([bdb4680](https://github.com/pando85/home-energy-optimizer/commit/bdb4680c610ce9b5e85444e5207863ca852d9562))
+- components: Record the Omnibattery 2.0.1 upgrade ([a4c1e16](https://github.com/pando85/home-energy-optimizer/commit/a4c1e168d41a038e85d8e6a1f93de507473037f1))
+- components: Record 2026-12-29 compressor-cycling check ([bcd7b0f](https://github.com/pando85/home-energy-optimizer/commit/bcd7b0fc10df145f5908d7b0e5c9c96867d85b39))
+
+### Chore
+
+- deps: Update python:3.14-slim docker digest to f184ac0 ([2ba9693](https://github.com/pando85/home-energy-optimizer/commit/2ba969321284996c5fc75f9317a83bb0ea18f602))
+- deps: Update github-actions ([8ace0d3](https://github.com/pando85/home-energy-optimizer/commit/8ace0d396704e9062e9368d9af56c43e1f54b61f))
+- deps: Update python:3.14-slim docker digest to 6d1ef73 ([8380922](https://github.com/pando85/home-energy-optimizer/commit/83809229dbb1fcf0a1bc269d021147098393ce45))
+- deps: Update softprops/action-gh-release action to v3.1.0 ([4e91b54](https://github.com/pando85/home-energy-optimizer/commit/4e91b54276c1b334209145654eecc489cbedb4ad))
+
 ## [v0.25.2](https://github.com/pando85/home-energy-optimizer/tree/v0.25.2) - 2026-12-17
 
 ### Fixed
