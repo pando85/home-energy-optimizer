@@ -33,9 +33,19 @@ history).
   the next restart that the last plan is republished (no `no_plan` fallback in the log).
 - **Compressor cycling (0.25.2, deployed 2026-12-17).** 21.1 starts a day on 3 to 16 December; the plan now leaves out water levels
   below the 2.5 kW minimum output (`machine.min_output_kw`) and the actuator does not lower the target during a run
-  (`hold_water_while_running`). Check after a week: starts per day (8 simulated), the median run (32 min before),
-  holds `water_running` in the actuator records, the hall's day-window comfort and kWh per degree-day. Rollback:
-  `min_output_kw: 0` (an override of `climate-mpc.yaml`) and `hold_water_while_running: false`. See
+  (`hold_water_while_running`). Checked 2026-12-29 (local-day counter, deduplicated across HA exporter migrations):
+  pre-fix Dec 3–17 median 21.0/day; post-fix occupied Dec 18 – Dec 23 15:00 UTC median 15.5, mean 18.0 (Dec 19 outlier 33
+  on the warmest day, 10.6 degC station mean; excluding it median 15); vacation Dec 23 15:00 UTC – Dec 29 median 1/day,
+  all DHW tank maintenance. The fix is engaged (0 planned targets below 31 degC vs 46 % below 30 before; writes at
+  32–33 degC; 60 `water_running` holds Dec 18–22) but the reduction is ~26 %, not the simulated ~60 % (8.2/day). Likely
+  causes: the post-fix week was warmer (9.7 vs 5.7 degC), the plan clusters at 32 degC — still in the 30–32 cycling band,
+  where the floor takes about 2 kW against the compressor's 2.1–2.9 kW minimum — and defrost restarts (~20–25 % of starts)
+  are untouched. Run length, kWh/HDD and hall comfort were not reliably measurable from long-term Prometheus (sparse
+  frequency and outdoor series). Vacation verified correct: plant left in DHW at Leave (last write Dec 23 14:17:51Z), the
+  DHW switch already_off skip was correct (boolean off throughout), ~1 tank start/day since. Next: watch the Jan 1 recovery
+  warm-up (starts, run lengths, hall at target with the 2 h margin), then compare an occupied week at similar weather; if
+  cycling persists, simulate `min_output_kw` ~2.9 or a floor-absorption recalibration at 32 degC before changing anything.
+  Rollback: `min_output_kw: 0` (an override of `climate-mpc.yaml`) and `hold_water_while_running: false`. See
   [heat-pump-controller](../components/heat-pump-controller.md#compressor-cycling-2026-12-17).
 - **Section B provisional reading (2026-12-15, `climate-regime-report`).** UNDETERMINED: 12 of 28 valid days
   (the vacation days are out). Provisional FAILs for the owner to weigh: heat-pump electricity per degree-day
@@ -51,3 +61,8 @@ history).
   A `failed_reached_unmeasured` followed within 3 days by `failed_unacknowledged` means we hit the
   [skipped retry](../known-issues.md#omnibattery-2x-may-skip-a-full-charge-retry): apply the fix described there.
   If they all end `done`, close this item.
+- **HA connectivity and heartbeat readback (2026-12-29).** Since the 0.25.2 deploy: ~39 HA reconnects, ~94 heartbeat
+  readback timeouts (`input_datetime.set_datetime`), 78 connection errors clustered at the Dec 17 deploy and Dec 24–29;
+  the pod restarted Dec 24 04:13 UTC (exit 255, external kill, reason Unknown) and its shutdown safe-state writes failed
+  against the disconnected HA (no plant impact — it was already in DHW for the vacation). Check next session: whether
+  heartbeat gaps risk the watchdog, and whether the reconnects are an HA/network issue or the service's session handling.

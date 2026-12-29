@@ -153,6 +153,13 @@ keeps the warmest level in such a slot instead. Scripts and results stay outside
 Long constant targets of 30 to 32 degC are the band where the unit cycles most: the plan should not prefer them.
 Check after the deploy: compressor starts per day (KPI below; 21 before) and the run length.
 
+Checked 2026-12-29 (local-day counter, deduplicated across HA exporter migrations): pre-fix Dec 3–17 median 21.0/day;
+post-fix occupied Dec 18 – Dec 23 15:00 UTC median 15.5, mean 18.0 (Dec 19 warm-day outlier 33, 10.6 degC station mean;
+excluding it median 15); vacation Dec 23 15:00 UTC – Dec 29 ~1/day, all DHW tank maintenance. Targets 32–33 degC only,
+60 `water_running` holds Dec 18–22; reduction ~26 % vs simulated 8.2/day. Run length not verifiable from long-term
+Prometheus storage. Next check at the Jan 1 recovery warm-up. See the
+[review-followups thread](../planning/review-followups.md).
+
 ## Assumptions
 
 - Mode command path `input_select.heishamon_heatmode` is reliable (years of operation, owner decision).
