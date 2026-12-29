@@ -27,9 +27,9 @@ the optimizer's own climate plan ([ADR-0009](../adr/0009-live-climate-control.md
   HeishaMon counters, so the residual subtracts `sensor.aquarea_heat_energy_consumed`
   (`heat_energy_entity`), not the branch meter (about 1.28 times HeishaMon, and it feeds other appliances):
   the excess stays in the residual's trailing mean, nothing is counted twice. **When `dhw_control.enabled`
-  (ADR-0012, deploy pending):** the measured DHW electricity is also removed from the residual (no-double-count:
-  the DHW planner's slots are added to the forecast). **Hot water, standby and cooling stay in the residual**
-  when `dhw_control` is disabled or shadow.
+  (ADR-0012, live since 2026-12-29, 0.26.1):** the measured DHW electricity is also removed from the residual
+  (no-double-count: the DHW planner's slots are added to the forecast). **Hot water, standby and cooling stay
+  in the residual** when `dhw_control` is disabled or shadow.
 - **Plan calibration (`calibrate`, on by default, 2026-12-14):** `f` = measured over planned space-heating
   electricity (HeishaMon basis) on the slots a live `planned` decision ran (each decision's first hour, the
   climate job's `executed_elec`, rebuilt from `climate_decisions` at start) in the last

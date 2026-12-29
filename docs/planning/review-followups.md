@@ -66,9 +66,18 @@ history).
   the pod restarted Dec 24 04:13 UTC (exit 255, external kill, reason Unknown) and its shutdown safe-state writes failed
   against the disconnected HA (no plant impact — it was already in DHW for the vacation). Check next session: whether
   heartbeat gaps risk the watchdog, and whether the reconnects are an HA/network issue or the service's session handling.
-- **DHW force control (ADR-0012, deploy pending).** The optimizer now writes `switch.aquarea_force_dhw_mode` in cheap
-  hours to shift reheat timing. Verify live: the one-writer gate (`input_boolean.appdaemon_dhw_enable` off), the kill
-  switch, bounded duration (≤60 min), safe state (turn_off), tank < target check, and that the DHW plan is added to the
-  load forecast (no-double-count). Check metrics: `battery_optimizer_dhw_control_writes`, `planned_slots`, `mode`.
-  Rollback: `dhw_control.enabled: false` or `dhw_control.mode: shadow`. The DHW COP prior (2.4) is provisional; refine
-  from live data. AppDaemon `dhw_control.py` retired in the homelab PR.
+- **DHW force control (ADR-0012, LIVE verified 2026-12-29, 0.26.1).** Deployed ~09:05 UTC, homelab #5029
+  (commit `d8f0951`, image `sha256:bef40cde68e5`). `battery_optimizer_dhw_control_mode=2` (live), first bounded
+  force cycle completed (turn_on ok=1, turn_off ok=1), force switch back to 0, `appdaemon_dhw_enable=0`
+  (one-writer gate), `climate_actuator_mode` live, no failed writes. AppDaemon `dhw_control.py` retired
+  (archived). `planned_slots=0` at the verify instant (no cheap window then). Follow-ups:
+  (a) confirm price-shifting savings over the coming weeks (DHW kWh in P1 peak vs P3 valley, €; the 18:15
+  peak pattern should shrink);
+  (b) fit a DHW COP from live force cycles (prior 2.4 provisional; lift table 12–28 K doesn't cover DHW
+  35–50 K);
+  (c) homelab config checksum/auto-roll gap: config-only overrides changes need a manual pod rollout (no
+  checksum/config annotation); image bumps roll fine — add the annotation as a small homelab improvement;
+  (d) vacation `dhw_switch.py` is inert with AppDaemon retired (boolean stays off, already_off) — consider
+  simplifying later;
+  (e) confirm `planned_slots` publishes across the horizon and forces land in cheap windows.
+  Rollback: `dhw_control.enabled: false` or `dhw_control.mode: shadow`.
