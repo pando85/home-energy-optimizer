@@ -205,6 +205,9 @@ class ClimateShadowJob:
         metrics: Any = None,
         redecide_foreign: bool = False,
         walls_prior: walls.WallsPrior | None = None,
+        dhw_control_enabled: bool = False,
+        dhw_evening_window: tuple[int, int] = (18, 22),
+        dhw_cop_prior: float = 2.4,
     ) -> None:
         check_configs(climate_config, mpc_config)
         if tuple(climate_config.comfort.rooms) != shadow_gates.GATE_ROOMS:
@@ -235,6 +238,9 @@ class ClimateShadowJob:
         self.days: dict[str, dict[str, Any]] = {}
         self.report: dict[str, Any] | None = None
         self.last: dict[str, Any] = {}
+        self._dhw_control_enabled = dhw_control_enabled
+        self._dhw_evening_window = dhw_evening_window
+        self._dhw_cop_prior = dhw_cop_prior
         #: The latest advisory ClimatePlan (contract v1), rebuilt from the newest decision record
         #: at load and replaced by every run.  Always built; whether it is served is the mode's.
         self.plan: dict[str, Any] | None = None
@@ -512,6 +518,9 @@ class ClimateShadowJob:
                 min_observer_slots=self.settings.live_min_observer_slots,
                 vacation_model=self._walls(series, d_in, t0, inputs.vacation),
                 cop_model=cop_model,
+                dhw_control_enabled=self._dhw_control_enabled,
+                dhw_evening_window=self._dhw_evening_window,
+                dhw_cop_prior=self._dhw_cop_prior,
             )
             rec["cop_model"] = {"source": cop_source, "model_id": cop_model.model_id[:12]}
             if outdoor_fill is not None:
@@ -1158,6 +1167,7 @@ def build_job(
     Raises ``ValueError``/``OSError`` with a readable message when something is missing; the
     runtime reports it and retries."""
     s = config.climate_shadow
+    dhw = config.dhw_control
     climate_path, mpc_path = config_paths(config)
     ccfg = load_climate_config(climate_path)
     cfg = load_mpc_config(mpc_path)
@@ -1198,4 +1208,7 @@ def build_job(
         metrics=metrics,
         redecide_foreign=redecide_foreign,
         walls_prior=walls_prior,
+        dhw_control_enabled=dhw.enabled,
+        dhw_evening_window=dhw.evening_window,
+        dhw_cop_prior=dhw.cop_prior,
     )
