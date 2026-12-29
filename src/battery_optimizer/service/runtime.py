@@ -444,6 +444,7 @@ class ShadowService:
             full_charge=fc_cfg.enabled,
             thermal=self.thermal is not None,
             climate_actuation=climate_acting,
+            dhw_control=config.dhw_control.enabled,
         )
         from battery_optimizer import __version__
 
@@ -2984,6 +2985,21 @@ class ShadowService:
             "actuator": actuator,
         }
 
+    def _dhw_control_status(self) -> dict[str, Any]:
+        cfg = self.config.dhw_control
+        return {
+            "enabled": True,
+            "mode": cfg.mode,
+            "cop_prior": cfg.cop_prior,
+            "max_duration_min": cfg.max_duration_min,
+            "evening_window": list(cfg.evening_window),
+            "entities": {
+                "force_switch": cfg.entities.force_switch,
+                "appdaemon_enable": cfg.entities.appdaemon_enable,
+                "tank_temp": cfg.entities.tank_temp,
+            },
+        }
+
     # ------------------------------------------------------------------ actuation
 
     def _wake_actuator(self) -> None:
@@ -3324,6 +3340,11 @@ class ShadowService:
             **(
                 {"full_charge": self._full_charge_status(now)}
                 if self.full_charge is not None
+                else {}
+            ),
+            **(
+                {"dhw_control": self._dhw_control_status()}
+                if self.config.dhw_control.enabled
                 else {}
             ),
         }

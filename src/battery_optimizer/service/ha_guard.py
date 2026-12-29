@@ -372,17 +372,43 @@ def climate_allowlist(config: Any) -> ActuationAllowlist | None:
     )
 
 
+def dhw_allowlist(config: Any) -> ActuationAllowlist | None:
+    """The DHW control allowlist (ADR-0012); ``None`` unless ``dhw_control`` is live.
+
+    Exactly one entry: the force-DHW switch.  The tank target and the AppDaemon enable toggle
+    are never written.  Only when ``dhw_control.enabled`` AND ``dhw_control.mode == 'live'``.
+    """
+    dhw = getattr(config, "dhw_control", None)
+    if dhw is None or not dhw.enabled or dhw.mode != "live":
+        return None
+    return ActuationAllowlist(
+        switches=frozenset({dhw.entities.force_switch}),
+    )
+
+
 def actuation_allowlist(config: Any) -> ActuationAllowlist | None:
     """The allowlist for a :class:`~.config.ServiceConfig`; ``None`` unless something is ``live``.
 
-    The union of :func:`battery_allowlist` (``mode: live``) and :func:`climate_allowlist`
-    (``climate_actuation.mode: live``): a battery in ``live`` with the climate in ``shadow`` gets
-    none of the climate entries, and the reverse.  ``shadow`` and ``dry_run`` add nothing.
+    The union of :func:`battery_allowlist` (``mode: live``), :func:`climate_allowlist`
+    (``climate_actuation.mode: live``) and :func:`dhw_allowlist` (``dhw_control.mode: live``):
+    a battery in ``live`` with the climate in ``shadow`` gets none of the climate entries, and
+    the reverse.  ``shadow`` and ``dry_run`` add nothing.
     """
-    battery, climate = battery_allowlist(config), climate_allowlist(config)
-    if battery is None:
-        return climate
-    return battery if climate is None else battery.merged(climate)
+    battery, climate, dhw = (
+        battery_allowlist(config),
+        climate_allowlist(config),
+        dhw_allowlist(config),
+    )
+    result = battery
+    if result is None:
+        result = climate
+    elif climate is not None:
+        result = result.merged(climate)
+    if result is None:
+        result = dhw
+    elif dhw is not None:
+        result = result.merged(dhw)
+    return result
 
 
 def _finite_number(value: Any) -> float | None:

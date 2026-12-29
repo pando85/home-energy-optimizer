@@ -1,24 +1,29 @@
-# Heat-pump controller (optimizer's climate actuator for space heating, `dhw_control` for hot water)
+# Heat-pump controller (optimizer's climate actuator for space heating and DHW force control)
 
 ## Purpose and owner
 
 Decides when the Panasonic Aquarea heats rooms and makes hot water. **Since 2026-11-18 (about 14:28 local) space
 heating is run by this repository's climate actuator ([ADR-0009](../adr/0009-live-climate-control.md))**: it writes the
 heat mode and the Z1 water target from the comfort MPC plan ([climate-mpc](climate-mpc.md)), in
-`climate_actuation.mode: live` with the owner's `input_select.climate_optimizer_mode` at `live`. **Hot water (DHW)
-stays with AppDaemon `dhw_control.py`** (homelab, owner decision 2026-11-18); thermostat setpoints stay manual.
-The legacy cheapest-hours space-heating rule (`climate_control.py`) is retired and archived in the homelab. The
-homelab still owns the HA helpers, the heartbeat watchdog `climate_optimizer_watchdog` and the HeishaMon automations.
-Water-temperature control, its modes and the commands the unit accepts are documented in the homelab repository at
+`climate_actuation.mode: live` with the owner's `input_select.climate_optimizer_mode` at `live`. **Since 2026-12-29
+DHW force control is run by this repository's DHW actuator ([ADR-0012](../adr/0012-dhw-control.md))**: it writes
+`switch.aquarea_force_dhw_mode` in cheap hours to shift reheat timing, in `dhw_control.mode: live`. The tank target
+(`input_number.heishamon_tank_temp`) is NEVER written; the unit's own thermostat is the comfort floor. AppDaemon
+`dhw_control.py` is retired. Thermostat setpoints stay manual. The legacy cheapest-hours space-heating rule
+(`climate_control.py`) is retired and archived in the homelab. The homelab still owns the HA helpers, the heartbeat
+watchdog `climate_optimizer_watchdog` and the HeishaMon automations. Water-temperature control, its modes and the
+commands the unit accepts are documented in the homelab repository at
 `docs/user-guide/heat-pump-water-temperature.md`. The AppDaemon comfort controller of
 [comfort-controller-design](../planning/comfort-controller-design.md) (drafts #4699 and #4746) was superseded by
-ADR-0009 and not built. Who owns DHW price scheduling once AppDaemon is gone is open, and the owner's decisions
-on the tank target are in [dhw-price-scheduling](../planning/dhw-price-scheduling.md).
+ADR-0009 and not built. The owner's decisions on the tank target are in
+[dhw-price-scheduling](../planning/dhw-price-scheduling.md).
 
 ## Interfaces
 
-- **Hot water (`dhw_control.py`, AppDaemon):** in the PVPC price sensor and the tank temperature; out
-  `switch.aquarea_force_dhw_mode`. Manual thermostat setpoints are inputs of the unit.
+- **DHW force control (ADR-0012, deploy pending):** the optimizer's DHW actuator writes
+  `switch.aquarea_force_dhw_mode` in cheap hours to shift reheat timing, only while `dhw_control.mode` is `live`
+  and the one-writer gate (`input_boolean.appdaemon_dhw_enable`) is off. The tank target is never written. Bounded
+  duration (≤60 min), safe state = turn_off. Rollback: `dhw_control.enabled: false` or `dhw_control.mode: shadow`.
 - **Space heating, legacy (retired 2026-11-18):** `climate_control.py` read the PVPC price,
   `input_number.appdaemon_climate_min_hours_per_day` and `input_boolean.appdaemon_climate_enable` and wrote the operating
   mode; its helpers and watchdog are removed.

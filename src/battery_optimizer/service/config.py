@@ -909,6 +909,56 @@ class FullChargeSettings:
     entities: FullChargeEntities = field(default_factory=FullChargeEntities)
 
 
+#: DHW-control entity -> required HA domain.  Only ``force_switch`` is written (``live`` mode with
+#: ``dhw_control.enabled``, through :mod:`.ha_guard`); the rest is read.
+DHW_CONTROL_DOMAINS: dict[str, str] = {
+    "force_switch": "switch",
+    "appdaemon_enable": "input_boolean",
+    "tank_temp": "input_number",
+}
+
+
+@dataclass(frozen=True)
+class DhwControlEntities:
+    """DHW control surface (ADR-0012).
+
+    Written: ``force_switch`` (live only).  Read: ``appdaemon_enable`` (one-writer gate: when on
+    the legacy AppDaemon controller owns DHW, the optimizer writes nothing) and ``tank_temp``
+    (the comfort floor the unit's own thermostat targets; never written).
+    """
+
+    force_switch: str = "switch.aquarea_force_dhw_mode"
+    appdaemon_enable: str = "input_boolean.appdaemon_dhw_enable"
+    tank_temp: str = "input_number.heishamon_tank_temp"
+
+    def all(self) -> tuple[str, ...]:
+        return tuple(getattr(self, k) for k in DHW_CONTROL_DOMAINS)
+
+
+#: ``dhw_control.mode``: ``shadow`` records only, ``dry_run`` records intended writes,
+#: ``live`` sends (service ``mode: live`` only).
+DHW_CONTROL_MODES: tuple[str, ...] = ("shadow", "dry_run", "live")
+
+
+@dataclass(frozen=True)
+class DhwControlSettings:
+    """Optimizer DHW force control (ADR-0012).
+
+    Off by default.  ``enabled`` works in every service mode.  ``mode`` is the feature's own
+    switch: ``shadow`` (the code default) plans only and never writes; ``dry_run`` records
+    intended writes; ``live`` (service ``mode: live`` only) turns on the force-DHW switch in
+    cheap hours.  The tank target is never written: the unit's own thermostat is the comfort
+    floor.  The force switch is a shift of reheat timing into cheap hours, not a boost.
+    """
+
+    enabled: bool = False
+    mode: str = "shadow"
+    cop_prior: float = 2.4
+    max_duration_min: int = 60
+    evening_window: tuple[int, int] = (18, 22)
+    entities: DhwControlEntities = field(default_factory=DhwControlEntities)
+
+
 _SECRET_PATH = re.compile(r"token|secret|password|key", re.IGNORECASE)
 
 
@@ -954,6 +1004,7 @@ class ServiceConfig:
     actuation: ActuationSettings = field(default_factory=ActuationSettings)
     climate_actuation: ClimateActuationSettings = field(default_factory=ClimateActuationSettings)
     full_charge: FullChargeSettings = field(default_factory=FullChargeSettings)
+    dhw_control: DhwControlSettings = field(default_factory=DhwControlSettings)
     battery_health: BatteryHealthSettings = field(default_factory=BatteryHealthSettings)
     timezone: str = "Europe/Madrid"
     mode: str = "shadow"
@@ -1030,6 +1081,10 @@ class ServiceConfig:
                 if self.full_charge.bootstrap_last_full
                 else None,
             },
+            "dhw_control": {
+                **asdict(self.dhw_control),
+                "evening_window": list(self.dhw_control.evening_window),
+            },
             "battery_health": {
                 **asdict(self.battery_health),
                 "hot_thresholds_c": list(self.battery_health.hot_thresholds_c),
@@ -1048,6 +1103,7 @@ class ServiceConfig:
         public.pop("actuation", None)  # nor does the way a plan is sent
         public.pop("climate_actuation", None)  # nor does the climate actuator (no battery plan)
         public.pop("full_charge", None)  # a committed plan carries its spec in its own inputs
+        public.pop("dhw_control", None)  # DHW control does not change a battery plan
         public.pop("battery_health", None)  # read-only telemetry never changes a plan
         public["planning"].pop("thermal", None)  # nor does the thermal shadow (observability only)
         if not self.planning.heat_pump_plan.enabled:
@@ -2254,6 +2310,75 @@ def _parse_full_charge(
     )
 
 
+_DHW_CONTROL_KEYS = (
+    "enabled",
+    "mode",
+    "cop_prior",
+    "max_duration_min",
+    "evening_window",
+    "entities",
+)
+
+
+def _parse_dhw_control(
+    raw: Mapping[str, Any],
+    *,
+    service_mode: str,
+) -> DhwControlSettings:
+    """Validate ``dhw_control:`` (ADR-0012)."""
+    name = "dhw_control"
+    _keys(raw, name, _DHW_CONTROL_KEYS)
+    defaults = DhwControlSettings()
+    enabled = _bool(raw.get("enabled", defaults.enabled), f"{name}.enabled")
+    feature_mode = raw.get("mode", defaults.mode)
+    if feature_mode not in DHW_CONTROL_MODES:
+        raise ValueError(f"service config: {name}.mode must be one of {DHW_CONTROL_MODES}")
+    if feature_mode == "live" and service_mode != "live":
+        raise ValueError(
+            f"service config: {name}.mode=live needs the service mode=live (the force switch "
+            "is never written by a shadow or dry_run service)"
+        )
+    cop_prior = _positive(raw.get("cop_prior", defaults.cop_prior), f"{name}.cop_prior")
+    max_dur = _int(
+        raw.get("max_duration_min", defaults.max_duration_min),
+        f"{name}.max_duration_min",
+        1,
+    )
+    if max_dur > 60:
+        raise ValueError(f"service config: {name}.max_duration_min must be <= 60")
+    ew = raw.get("evening_window", list(defaults.evening_window))
+    if not isinstance(ew, (list, tuple)) or len(ew) != 2 or not all(isinstance(v, int) for v in ew):
+        raise ValueError(
+            f"service config: {name}.evening_window must be [start_hour, end_hour] (integers)"
+        )
+    if not 0 <= ew[0] < ew[1] <= 24:
+        raise ValueError(
+            f"service config: {name}.evening_window must satisfy 0 <= start < end <= 24"
+        )
+    evening_window = (ew[0], ew[1])
+
+    ents_raw = _section(raw, "entities")
+    _keys(ents_raw, f"{name}.entities", tuple(DHW_CONTROL_DOMAINS))
+    ents: dict[str, str] = {}
+    for key, domain in DHW_CONTROL_DOMAINS.items():
+        value = ents_raw.get(key, getattr(defaults.entities, key))
+        if not isinstance(value, str) or not _ENTITY_ID.match(value):
+            raise ValueError(f"service config: {name}.entities.{key} must be a valid entity ID")
+        if not value.startswith(f"{domain}."):
+            raise ValueError(
+                f"service config: {name}.entities.{key} must be a {domain}.* entity ID"
+            )
+        ents[key] = value
+    return DhwControlSettings(
+        enabled=enabled,
+        mode=feature_mode,
+        cop_prior=cop_prior,
+        max_duration_min=max_dur,
+        evening_window=evening_window,
+        entities=DhwControlEntities(**ents),
+    )
+
+
 _BATTERY_HEALTH_KEYS = (
     "entities",
     "hot_thresholds_c",
@@ -2734,6 +2859,7 @@ def load_service_config(
         battery_health=battery_health,
         service_mode=mode,
     )
+    dhw_control = _parse_dhw_control(_section(raw, "dhw_control"), service_mode=mode)
     dwell_per_kwh = (
         planning.high_soc_cost_eur_per_kwh_h * planning.max_horizon_slots * interval_seconds / 3600
     )
@@ -2785,6 +2911,7 @@ def load_service_config(
         actuation=actuation,
         climate_actuation=climate_actuation,
         full_charge=full_charge,
+        dhw_control=dhw_control,
         battery_health=battery_health,
         freshness_s=freshness,
         timezone=timezone,
