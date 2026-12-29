@@ -20,10 +20,11 @@ ADR-0009 and not built. The owner's decisions on the tank target are in
 
 ## Interfaces
 
-- **DHW force control (ADR-0012, deploy pending):** the optimizer's DHW actuator writes
+- **DHW force control (ADR-0012, LIVE since 2026-12-29, 0.26.1):** the optimizer's DHW actuator writes
   `switch.aquarea_force_dhw_mode` in cheap hours to shift reheat timing, only while `dhw_control.mode` is `live`
   and the one-writer gate (`input_boolean.appdaemon_dhw_enable`) is off. The tank target is never written. Bounded
   duration (≤60 min), safe state = turn_off. Rollback: `dhw_control.enabled: false` or `dhw_control.mode: shadow`.
+  AppDaemon `dhw_control.py` retired (archired). Verified live 2026-12-29: mode=2, first force on/off ok
 - **Space heating, legacy (retired 2026-11-18):** `climate_control.py` read the PVPC price,
   `input_number.appdaemon_climate_min_hours_per_day` and `input_boolean.appdaemon_climate_enable` and wrote the operating
   mode; its helpers and watchdog are removed.
@@ -229,7 +230,8 @@ hours, the mode it commanded): the legacy rule exports only the helpers above an
 ## Status
 
 **stale** (2026-11-18): space heating moved from the legacy cheapest-hours rule to the optimizer's climate actuator
-(live since about 14:28 local, [regime log](regime-log.md)); DHW stays with `dhw_control.py`. The legacy-rule
+(live since about 14:28 local, [regime log](regime-log.md)); DHW force control moved from AppDaemon `dhw_control.py`
+to the optimizer's DHW actuator (live since 2026-12-29, 0.26.1; [regime log](regime-log.md)). The legacy-rule
 calibration above (rule versions, `min_hours`, the S1 to S3 comfort history) describes the retired regime and is kept as
 the baseline of the before/after comparison. The 28-day settling clock runs until 2026-12-16; recalibrate by the
 section above on the window after it. Space heating is off for the season at the switch (operating mode `DHW` until the

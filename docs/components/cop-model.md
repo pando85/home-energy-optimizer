@@ -11,9 +11,9 @@ Owner: this repository (`climate/cop.py`, `hack/climate_cop.py`).
 
 - **In:** hourly heat-mode rows from the climate feature set without hot water: measured heat (HeishaMon),
   measured flow temperature, `t_out_model` ([outdoor-temperature](outdoor-temperature.md)), compressor
-  starts and running slots. **DHW COP prior (ADR-0012, provisional):** the lift table (12-28 K) does not
-  cover the DHW range (35-50 K lift); the DHW planner uses a constant `cop_prior` (default 2.4) for energy
-  estimation, to be calibrated from live data.
+  starts and running slots. **DHW COP prior (ADR-0012, provisional; live since 2026-12-29, 0.26.1):** the
+  lift table (12-28 K) does not cover the DHW range (35-50 K lift); the DHW planner uses a constant
+  `cop_prior` (default 2.4) for energy estimation, to be calibrated from live data.
 - **Out:** `CopModel` (versioned, hashable; `predict_electricity`), `cop.json` / `cop.md` in the data directory.
 - **Consumers:** the legacy-replay electricity and cost criteria of [thermal-model](thermal-model.md);
   the heat-pump regime transfer of the [whole-system replay](system-replay-benchmark.md) uses measured
