@@ -656,3 +656,24 @@ climate_actuation:
       office_t: climate.thermostat_office_t
     # Optional per-room floor helpers <prefix><room> (18 to 23, at most 2 h old); absent: floor_c.
     floor_helper_prefix: input_number.comfort_floor_
+
+# Optimizer DHW force control (ADR-0012): the optimizer turns on switch.aquarea_force_dhw_mode in
+# cheap hours to shift reheat timing.  The tank target (input_number.heishamon_tank_temp) is NEVER
+# written; the unit's own thermostat is the comfort floor.  The force switch is a timing shift, not
+# a boost.  INDEPENDENT of the battery's `mode` and of climate_actuation.  mode: shadow (the code
+# default) plans only and never writes; dry_run records intended writes; live sends, and only when
+# the service `mode: live`.  The guard admits exactly switch.turn_on/off on entities.force_switch;
+# the AppDaemon enable toggle and the tank target are read-only.  One-writer gate: while
+# entities.appdaemon_enable is `on` the legacy controller owns DHW, the optimizer writes nothing.
+# Legionella stance unchanged (off, owner 2026-10-31).  DHW COP prior provisional (out of the
+# lift-table range).  mode is one of shadow, dry_run, live.
+dhw_control:
+  enabled: true
+  mode: shadow
+  cop_prior: 2.4
+  max_duration_min: 60
+  evening_window: [18, 22]
+  entities:
+    force_switch: switch.aquarea_force_dhw_mode
+    appdaemon_enable: input_boolean.appdaemon_dhw_enable
+    tank_temp: input_number.heishamon_tank_temp

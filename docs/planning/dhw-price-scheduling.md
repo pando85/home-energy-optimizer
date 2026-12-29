@@ -1,6 +1,7 @@
 # DHW price scheduling: analysis and owner decisions
 
-- **Status:** Notes and owner decisions, 2026-11-18. No control change; nothing is authorised by this page.
+- **Status:** Notes and owner decisions, 2026-11-18. **Superseded by [ADR-0012](../adr/0012-dhw-control.md)**
+  (2026-12-29): the optimizer now writes DHW. Section 8's "DHW stays with AppDaemon" is reversed.
 - **Date:** 2026-11-18
 - **Related:** [comfort-controller-design section 7.2](comfort-controller-design.md#72-dhw-stays-price-optimised-amends-adr-0006-decision-4)
   (the DHW rule), [heat-pump-controller](../components/heat-pump-controller.md) (the legacy owner and the heater

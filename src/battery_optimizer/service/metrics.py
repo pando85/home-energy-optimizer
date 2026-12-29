@@ -1100,6 +1100,7 @@ class ServiceMetrics:
         full_charge: bool = False,
         thermal: bool = False,
         climate_actuation: bool = False,
+        dhw_control: bool = False,
     ) -> None:
         # ``*_created`` series double the exposition for no use here (process-wide switch).
         disable_created_metrics()
@@ -1322,6 +1323,8 @@ class ServiceMetrics:
             self._register_climate_actuation()
         if full_charge:  # only with the feature enabled
             self._register_full_charge()
+        if dhw_control:  # only with the feature enabled
+            self._register_dhw_control()
         if thermal:  # only with planning.thermal on: mode off keeps the exposition as it was
             self._register_thermal()
         if snapshot is not None:
@@ -1464,6 +1467,28 @@ class ServiceMetrics:
         )
         for outcome in OUTCOMES:
             self.full_charge_runs.labels(outcome=outcome)
+
+    def _register_dhw_control(self) -> None:
+        r = self.registry
+        self.dhw_control_writes = Counter(
+            f"{PREFIX}_dhw_control_writes",
+            "DHW control writes by domain, service and result (ok, failed, dry_run)",
+            ["domain", "service", "result"],
+            registry=r,
+        )
+        self.dhw_control_planned_slots = Gauge(
+            f"{PREFIX}_dhw_control_planned_slots",
+            "Number of slots the DHW plan forces in the current plan",
+            registry=r,
+        )
+        self.dhw_control_mode = Gauge(
+            f"{PREFIX}_dhw_control_mode",
+            "DHW control mode (0 shadow, 1 dry_run, 2 live)",
+            registry=r,
+        )
+        for result in ("ok", "failed", "dry_run"):
+            self.dhw_control_writes.labels(domain="switch", service="turn_on", result=result)
+            self.dhw_control_writes.labels(domain="switch", service="turn_off", result=result)
 
     def _register_thermal(self) -> None:
         from .thermal_tracker import LEADS

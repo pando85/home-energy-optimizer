@@ -66,3 +66,9 @@ history).
   the pod restarted Dec 24 04:13 UTC (exit 255, external kill, reason Unknown) and its shutdown safe-state writes failed
   against the disconnected HA (no plant impact — it was already in DHW for the vacation). Check next session: whether
   heartbeat gaps risk the watchdog, and whether the reconnects are an HA/network issue or the service's session handling.
+- **DHW force control (ADR-0012, deploy pending).** The optimizer now writes `switch.aquarea_force_dhw_mode` in cheap
+  hours to shift reheat timing. Verify live: the one-writer gate (`input_boolean.appdaemon_dhw_enable` off), the kill
+  switch, bounded duration (≤60 min), safe state (turn_off), tank < target check, and that the DHW plan is added to the
+  load forecast (no-double-count). Check metrics: `battery_optimizer_dhw_control_writes`, `planned_slots`, `mode`.
+  Rollback: `dhw_control.enabled: false` or `dhw_control.mode: shadow`. The DHW COP prior (2.4) is provisional; refine
+  from live data. AppDaemon `dhw_control.py` retired in the homelab PR.
