@@ -1052,7 +1052,7 @@ def _live_world(service, clock):
 
 def test_shadow_service_has_no_actuator_and_an_unchanged_surface(tmp_path, cleanup):
     clock = FakeClock(NOW)
-    config = service_config(tmp_path)
+    config = service_config(tmp_path, **{"dhw_control.enabled": False})
     service = ShadowService(
         config=config,
         tariff=TARIFF,

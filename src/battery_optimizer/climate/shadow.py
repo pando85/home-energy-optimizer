@@ -68,6 +68,7 @@ from battery_optimizer.climate import (
 from battery_optimizer.climate.config import ClimateConfig
 from battery_optimizer.climate.cop import CopModel
 from battery_optimizer.climate.data import ClimateData, Site, build_climate_data, room_offsets
+from battery_optimizer.climate.dhw import plan_dhw
 from battery_optimizer.climate.mpc import PlanSettings
 from battery_optimizer.climate.mpc_config import MpcConfig, override
 from battery_optimizer.climate.mpc_model import Exogenous, HeatLaw
@@ -1074,6 +1075,9 @@ def decide(
     min_observer_slots: int = WARMUP_SLOTS,
     vacation_model: VacationModel | None = None,
     cop_model: CopModel | None = None,
+    dhw_control_enabled: bool = False,
+    dhw_evening_window: tuple[int, int] = (18, 22),
+    dhw_cop_prior: float = 2.4,
 ) -> dict[str, Any]:
     """The decision record at *t0_at* (a slot start of *d*; *d* extends one horizon past it).
 
@@ -1283,6 +1287,30 @@ def decide(
             recovery_check=checked,
             planning_model=planning["name"],
         )
+    # DHW plan (ADR-0012): rank cheap hours for DHW maintenance force windows.
+    if dhw_control_enabled:
+        step = timedelta(minutes=15)
+        prices_slice = d.price[t0:hi].tolist() if t0 < hi else []
+        outdoor_slice = outdoor[t0:hi].tolist() if t0 < hi else []
+        # Vacation away: only one maintenance slot.
+        vacation_away = window is not None and window.absent(t0_at)
+        dhw_result = plan_dhw(
+            prices=prices_slice,
+            outdoor_temps=outdoor_slice,
+            start=t0_at,
+            step=step,
+            evening_window=dhw_evening_window,
+            cop_prior=dhw_cop_prior,
+            vacation_away=vacation_away,
+        )
+        rec["dhw_plan"] = {
+            "plan_id": dhw_result.plan.plan_id,
+            "n_force_slots": dhw_result.n_force_slots,
+            "cheapest_slot": dhw_result.cheapest_slot,
+            "valid_until": dhw_result.plan.valid_until.isoformat(),
+            "force_slots": [bool(f) for f in dhw_result.plan.force_slots],
+            "elec_kwh": [float(e) if e is not None else None for e in dhw_result.plan.elec_kwh],
+        }
     return rec
 
 

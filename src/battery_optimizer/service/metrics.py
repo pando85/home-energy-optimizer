@@ -241,6 +241,9 @@ class _RuntimeCollector(Collector):
         thermal = snap.get("thermal")
         if thermal is not None:
             yield from _thermal_families(thermal)
+        dhw_actuator = snap.get("dhw_actuator")
+        if dhw_actuator is not None:
+            yield from _dhw_actuator_families(dhw_actuator)
 
 
 #: Values of the ``plan`` label: the first plan that covered a slot, and the plan of record.
@@ -713,6 +716,59 @@ def _climate_actuator_families(a: dict[str, Any]) -> Iterable[Metric]:
         if role in confirmed:
             last.add_metric([role], float(confirmed[role]))
     yield last
+
+
+def _dhw_actuator_families(a: dict[str, Any]) -> Iterable[Metric]:
+    """The DHW actuator's scrape-time gauges (``battery_optimizer_dhw_actuator_``)."""
+    name = f"{PREFIX}_dhw_actuator"
+
+    def gauge(suffix: str, doc: str, value: float | None) -> GaugeMetricFamily:
+        family = GaugeMetricFamily(f"{name}_{suffix}", doc, labels=[])
+        if value is not None:
+            family.add_metric([], float(value))
+        return family
+
+    def labelled(suffix: str, doc: str, label: str, values: tuple[str, ...], active: str):
+        family = GaugeMetricFamily(f"{name}_{suffix}", doc, labels=[label])
+        for value in values:
+            family.add_metric([value], 1.0 if value == active else 0.0)
+        return family
+
+    from .config import DHW_CONTROL_MODES
+
+    yield labelled(
+        "mode", "1 for the DHW control mode", "mode", DHW_CONTROL_MODES, a.get("mode", "shadow")
+    )
+    yield gauge("force_on", "1 while the force-DHW switch is on", a.get("force_on"))
+    yield gauge(
+        "planned_force_slots",
+        "Number of slots the DHW plan forces in the current plan",
+        a.get("planned_force_slots"),
+    )
+    yield gauge("writes_ok", "Successful writes (live mode)", float(a.get("writes_ok", 0)))
+    yield gauge("writes_failed", "Failed write attempts", float(a.get("writes_failed", 0)))
+    yield gauge(
+        "writes_dry_run",
+        "Intended writes recorded in dry_run mode",
+        float(a.get("writes_dry_run", 0)),
+    )
+    guard = GaugeMetricFamily(
+        f"{name}_guard_state",
+        "1 for the current guard state",
+        labels=["state"],
+    )
+    guard_states = (
+        "ok",
+        "disabled",
+        "kill_switch",
+        "legacy_writer",
+        "tank_at_target",
+        "already_on",
+    )
+    current = a.get("guard_state", "ok")
+    for state in guard_states:
+        guard.add_metric([state], 1.0 if state == current else 0.0)
+    yield guard
 
 
 #: Values of the ``status`` label of the gate state set.

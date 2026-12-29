@@ -126,6 +126,9 @@ from .climate_actuator import ClimateActuator, ClimateContext
 from .climate_shadow import ClimateShadowJob, build_job, latest_forecast, next_run_time
 from .clock import Clock
 from .config import ServiceConfig
+from .dhw_actuator import DhwActuator, DhwObservation
+from .dhw_plan_load import DhwPlan as LoadDhwPlan
+from .dhw_plan_load import apply_dhw_plan
 from .dhw_switch import DhwSwitchState
 from .entity_store import EntityState, EntityStore, UpdateResult
 from .full_charge import (
@@ -373,6 +376,7 @@ class ShadowService:
         actuation_entities = config.actuation.entities.all() if acting else ()
         if climate_acting:  # the heat pump's control surface, the thermostats, the floor helpers
             actuation_entities = (*actuation_entities, *config.climate_actuation.entities.all())
+        dhw_entities = config.dhw_control.entities.all() if config.dhw_control.enabled else ()
         if config.planning.soc_source == "entity" and config.actuation.entities.battery_liveness:
             # The entity SOC is only trusted while Omnibattery reports the battery responsive.
             actuation_entities = (*actuation_entities, config.actuation.entities.battery_liveness)
@@ -427,6 +431,7 @@ class ShadowService:
                         *config.entities.all_entities(),
                         *climate_entities,
                         *actuation_entities,
+                        *dhw_entities,
                         *self._health_roles,
                         *self._thermal_roles,
                         *full_charge_entities,
@@ -557,6 +562,24 @@ class ShadowService:
         self.climate_actuator: ClimateActuator | None = None
         self._climate_actuator_task: asyncio.Task[None] | None = None
         self._climate_actuator_wake = asyncio.Event()
+        self.dhw_actuator: DhwActuator | None = None
+        self._dhw_actuator_task: asyncio.Task[None] | None = None
+        self._dhw_actuator_wake = asyncio.Event()
+        self._dhw_plan: LoadDhwPlan | None = None
+        self._dhw_n_force_slots: int = 0
+        if config.dhw_control.enabled:
+            dhw_cfg = config.dhw_control
+            dhw_mode = dhw_cfg.mode
+            # live writes only when the service itself is live
+            if dhw_mode == "live" and config.mode != "live":
+                dhw_mode = "shadow"
+            self.dhw_actuator = DhwActuator(
+                enabled=True,
+                mode=dhw_mode,
+                max_duration_min=dhw_cfg.max_duration_min,
+                evening_window=dhw_cfg.evening_window,
+                data_dir=data_dir,
+            )
         if climate_acting:
             dhw_state = self._load_climate_dhw_state(config)
             self.climate_actuator = ClimateActuator(
@@ -652,9 +675,31 @@ class ShadowService:
             self._climate_actuator_task = asyncio.create_task(
                 self._climate_actuator_loop(), name="climate-actuator"
             )
+        if self.dhw_actuator is not None:
+            self._dhw_actuator_task = asyncio.create_task(
+                self._dhw_actuator_loop(), name="dhw-actuator"
+            )
 
     async def stop(self) -> None:
         self._generation += 1  # fence any in-flight solve
+        if self.dhw_actuator is not None:
+            if self._dhw_actuator_task is not None:
+                self._dhw_actuator_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await self._dhw_actuator_task
+                self._dhw_actuator_task = None
+            # Safe state: turn off the force switch if it's on.
+            view = self.dhw_actuator.view()
+            if view.force_on and self.dhw_actuator.mode == "live":
+                obs = DhwObservation(
+                    now=self.clock.now(),
+                    force_switch_on=True,
+                    tank_temp=None,
+                    tank_target=None,
+                    appdaemon_enable_on=None,
+                    kill_switch_off=True,  # force safe state
+                )
+                self.dhw_actuator.tick(obs)
         if self.climate_actuator is not None:
             # No tick may race the shutdown write; then the safe state while HA is still connected.
             if self._climate_actuator_task is not None:
@@ -703,6 +748,7 @@ class ShadowService:
         self._ha_synced.set()
         self._wake_actuator()
         self._wake_climate_actuator()
+        self._wake_dhw_actuator()
         self._spawn(
             self._record_event("ha_synced", {"resyncs": self.ha.stats.resyncs if self.ha else 0})
         )
@@ -737,6 +783,8 @@ class ShadowService:
             self._actuation_wake_on(state, role, result)
         if self.climate_actuator is not None:
             self._climate_wake_on(state)
+        if self.dhw_actuator is not None:
+            self._dhw_wake_on(state)
         self._vacation_changed(state)
         if (
             role == "price"
@@ -1023,6 +1071,27 @@ class ShadowService:
             return None
         self.climate_error = None
         self._wake_climate_actuator()  # a new plan: act on it now, not at the next tick
+        # Extract the DHW plan from the decision record (ADR-0012).
+        dhw_plan_rec = summary.get("dhw_plan")
+        if dhw_plan_rec is not None and self.config.dhw_control.enabled:
+            from datetime import timedelta as _td
+
+            step = _td(minutes=15)
+            elec_kwh = tuple(
+                float(e) if e is not None else None for e in dhw_plan_rec.get("elec_kwh", ())
+            )
+            start_str = summary.get("t0")
+            valid_str = dhw_plan_rec.get("valid_until")
+            if start_str and valid_str:
+                self._dhw_plan = LoadDhwPlan(
+                    plan_id=dhw_plan_rec.get("plan_id", "dhw"),
+                    start=datetime.fromisoformat(start_str),
+                    step=step,
+                    elec_kwh=elec_kwh,
+                    valid_until=datetime.fromisoformat(valid_str),
+                )
+                self._dhw_n_force_slots = dhw_plan_rec.get("n_force_slots", 0)
+        self._wake_dhw_actuator()  # a new plan: update the DHW plan and act on it
         log.info(
             "climate shadow run t0=%s status=%s regime=%s",
             summary.get("t0"),
@@ -1290,6 +1359,8 @@ class ShadowService:
             )
         if self.config.planning.heat_pump_plan.enabled:
             forecast = self._heat_pump_plan_forecast(forecast, history, starts, now)
+        if self.config.dhw_control.enabled and self._dhw_plan is not None:
+            forecast = apply_dhw_plan(forecast, self._dhw_plan)
         window = self.vacation_load_window(now)
         if window is None:
             return forecast
@@ -2985,9 +3056,25 @@ class ShadowService:
             "actuator": actuator,
         }
 
+    def _dhw_actuator_snapshot(self) -> dict[str, Any]:
+        """Scrape-time values for the DHW actuator metrics."""
+        assert self.dhw_actuator is not None
+        view = self.dhw_actuator.view()
+        return {
+            "mode": view.mode,
+            "enabled": view.enabled,
+            "guard_state": view.guard_state,
+            "guard_reason": view.guard_reason,
+            "force_on": 1.0 if view.force_on else 0.0,
+            "writes_ok": view.writes_ok,
+            "writes_failed": view.writes_failed,
+            "writes_dry_run": view.writes_dry_run,
+            "planned_force_slots": self._dhw_n_force_slots,
+        }
+
     def _dhw_control_status(self) -> dict[str, Any]:
         cfg = self.config.dhw_control
-        return {
+        base = {
             "enabled": True,
             "mode": cfg.mode,
             "cop_prior": cfg.cop_prior,
@@ -2999,6 +3086,22 @@ class ShadowService:
                 "tank_temp": cfg.entities.tank_temp,
             },
         }
+        if self.dhw_actuator is not None:
+            view = self.dhw_actuator.view()
+            base.update(
+                {
+                    "operational_mode": view.mode,
+                    "guard_state": view.guard_state,
+                    "guard_reason": view.guard_reason,
+                    "force_on": view.force_on,
+                    "last_write_at": view.last_write_at.isoformat() if view.last_write_at else None,
+                    "writes_ok": view.writes_ok,
+                    "writes_failed": view.writes_failed,
+                    "writes_dry_run": view.writes_dry_run,
+                    "planned_force_slots": self._dhw_n_force_slots,
+                }
+            )
+        return base
 
     # ------------------------------------------------------------------ actuation
 
@@ -3094,6 +3197,16 @@ class ShadowService:
         if self.climate_actuator is not None:
             self._climate_actuator_wake.set()
 
+    def _wake_dhw_actuator(self) -> None:
+        if self.dhw_actuator is not None:
+            self._dhw_actuator_wake.set()
+
+    def _dhw_wake_on(self, state: EntityState) -> None:
+        """Wake the DHW actuator on a change of the force switch, appdaemon enable or tank temp."""
+        ents = self.config.dhw_control.entities
+        if state.entity_id in (ents.force_switch, ents.appdaemon_enable, ents.tank_temp):
+            self._wake_dhw_actuator()
+
     def _climate_wake_on(self, state: EntityState) -> None:
         """Wake the climate actuator on a change of the owner's select or the legacy toggle."""
         ents = self.config.climate_actuation.entities
@@ -3157,6 +3270,81 @@ class ShadowService:
                 log.exception("climate actuator tick failed")
             sleep = asyncio.ensure_future(self.clock.sleep(tick_s))
             wake = asyncio.ensure_future(self._climate_actuator_wake.wait())
+            try:
+                await asyncio.wait({sleep, wake}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in (sleep, wake):
+                    task.cancel()
+
+    def dhw_observation(self, now: datetime) -> DhwObservation:
+        """The observation the DHW actuator sees at one tick."""
+        ents = self.config.dhw_control.entities
+        kill_switch = self.config.actuation.entities.kill_switch
+
+        def read_bool(entity: str) -> bool | None:
+            state = self.store.get(entity)
+            if state is None or not state.available:
+                return None
+            return state.state == "on"
+
+        def read_float(entity: str) -> float | None:
+            state = self.store.get(entity)
+            if state is None or not state.available:
+                return None
+            return state.numeric()
+
+        force_on = read_bool(ents.force_switch)
+        appdaemon_on = read_bool(ents.appdaemon_enable)
+        tank_temp = read_float(ents.tank_temp)
+        # Tank target: read from the store (the unit's own thermostat; never written by us).
+        tank_target_state = self.store.get("input_number.heishamon_tank_temp")
+        tank_target = (
+            tank_target_state.numeric()
+            if tank_target_state and tank_target_state.available
+            else None
+        )
+        # Kill switch: the battery actuator's kill switch (owner's master switch).
+        ks_state = self.store.get(kill_switch)
+        kill_switch_off = ks_state is not None and ks_state.available and ks_state.state != "on"
+        return DhwObservation(
+            now=now,
+            force_switch_on=force_on,
+            tank_temp=tank_temp,
+            tank_target=tank_target,
+            appdaemon_enable_on=appdaemon_on,
+            kill_switch_off=kill_switch_off,
+        )
+
+    async def _dhw_actuator_loop(self) -> None:
+        assert self.dhw_actuator is not None
+        tick_s = max(30.0, self.config.climate_actuation.tick_interval_s)
+        while True:
+            self._dhw_actuator_wake.clear()
+            try:
+                obs = self.dhw_observation(self.clock.now())
+                record = self.dhw_actuator.tick(obs)
+                # Update metrics from the actuator view.
+                view = self.dhw_actuator.view()
+                if hasattr(self.metrics, "dhw_control_mode"):
+                    mode_val = {"shadow": 0, "dry_run": 1, "live": 2}.get(view.mode, 0)
+                    self.metrics.dhw_control_mode.set(mode_val)
+                if hasattr(self.metrics, "dhw_control_planned_slots"):
+                    self.metrics.dhw_control_planned_slots.set(self._dhw_n_force_slots)
+                if hasattr(self.metrics, "dhw_control_writes") and record.get("write"):
+                    w = record["write"]
+                    action = w.get("action", "turn_on")
+                    result = w.get("result", "ok")
+                    domain = "switch"
+                    service = action  # turn_on or turn_off
+                    self.metrics.dhw_control_writes.labels(
+                        domain=domain, service=service, result=result
+                    ).inc()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the loop must survive one bad tick
+                log.exception("dhw actuator tick failed")
+            sleep = asyncio.ensure_future(self.clock.sleep(tick_s))
+            wake = asyncio.ensure_future(self._dhw_actuator_wake.wait())
             try:
                 await asyncio.wait({sleep, wake}, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -3262,6 +3450,11 @@ class ShadowService:
             **(
                 {"full_charge": self._full_charge_metric(now)}
                 if self.full_charge is not None
+                else {}
+            ),
+            **(
+                {"dhw_actuator": self._dhw_actuator_snapshot()}
+                if self.dhw_actuator is not None
                 else {}
             ),
         }
