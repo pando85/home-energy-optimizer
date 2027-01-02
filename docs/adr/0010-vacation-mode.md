@@ -806,3 +806,22 @@ parameter and further in the other (a slide along the `ua`/`q0` valley), is judg
 The recorded 12-17 check then ships the tested fit; the rejected refits before 12-10 have no held-out record and are
 not affected. In the five-day replay the fit adds accuracy (24 h RMSE on measured weather 0.39 to 0.32 K), not
 savings. Rollback: `return_gain: 0`.
+
+## Amendment 2027-01-02 (a stop while away)
+
+**Found.** In the second vacation (Leave 2026-12-23, Return 2027-01-01) the redeploys of 2026-12-29 heated the empty
+house. A stop always wrote the safe state (`Heat+DHW`), vacation or not. The new process went straight into the
+vacation hold, but had to keep the unit on for the 30 min minimum, and the next plan started from a running unit and
+heated one slot itself. Four restarts that morning left the unit in `Heat+DHW` for about an hour in total; it was the
+only space heating of the absence before the warm-up.
+
+**Decision** (`climate_shadow.vacation.hold_at_shutdown`, on by default): a stop inside the hold window
+`[start, ready_at - lookahead_hours)` **writes nothing** and leaves the unit as it is. It is recorded as vacation hold
+`shutdown`, not as a fallback.
+
+- A room below the guard, or no readable room, still gets the safe state.
+- From `ready_at - lookahead_hours` on a stop writes the safe state as before, like every other fallback there.
+- If no new process takes over, the homelab `climate_optimizer_watchdog` writes the safe state once the heartbeat is
+  10 min old: a service that stays down still cannot leave the house without heating.
+
+Rollback: `hold_at_shutdown: false`.

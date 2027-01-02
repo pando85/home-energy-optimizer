@@ -273,6 +273,7 @@ def test_the_vacation_config_defaults_and_entities():
         {"recovery_factor": 6},
         {"recovery_max_horizon_hours": 12},
         {"recovery_max_horizon_hours": 96},
+        {"hold_at_shutdown": "yes"},
         {"unknown": 1},
     ],
 )
@@ -677,7 +678,7 @@ def _vac_world(clock, start, end, **kw):
     return full
 
 
-def _make(clock, store):
+def _make(clock, store, vacation=VS):
     ha = FakeHA(store, clock)
     metrics = ServiceMetrics(climate_actuation=True)
 
@@ -692,7 +693,7 @@ def _make(clock, store):
         send=ha.send,
         record=record,
         metrics=metrics,
-        vacation=VS,
+        vacation=vacation,
         tz=TZ,
     )
     return actuator, ha, metrics
@@ -893,6 +894,52 @@ def test_a_lost_mode_sensor_near_the_return_keeps_the_normal_fallback():
     rec = _tick(actuator, ctx(clock, make_plan(1, t0=ANOW - timedelta(minutes=20))))
     assert rec["fallback"] == "mode_sensor_unavailable" and rec["vacation_hold"] is None
     assert rec["desired"]["source"] == "safe_state"
+
+
+def _stop_while_away(*, ready_in_h=118.0, rooms=16.0, vacation=VS, mode=HEAT_OFF):
+    """One in-control tick of an idle plan, then the process stops; the writes of the stop."""
+    clock = FakeClock(ANOW)
+    end = ANOW + timedelta(hours=ready_in_h + 2)
+    store = _vac_world(
+        clock, ANOW - timedelta(days=3), end, mode=mode, since=timedelta(minutes=5), rooms=16.0
+    )
+    actuator, ha, metrics = _make(clock, store, vacation)
+    _tick(actuator, ctx(clock, make_plan(0, t0=ANOW - timedelta(minutes=20))))
+    before = len(ha.writes())
+    clock.advance(60)
+    for room, value in (rooms if isinstance(rooms, dict) else dict.fromkeys(ROOMS, rooms)).items():
+        state = "unavailable" if value is None else "heat"
+        attributes = {} if value is None else {"current_temperature": value}
+        store.apply(entity_state(ENTS.rooms[room], state, clock.now(), attributes=attributes))
+    assert asyncio.run(actuator.shutdown()) is True
+    assert actuator.in_control is False
+    return ha.writes()[before:], actuator, metrics
+
+
+@pytest.mark.parametrize("mode", [HEAT_OFF, HEAT_ON])
+def test_a_stop_while_away_leaves_the_heat_pump_as_it_is(mode):
+    # 2026-12-29: each redeploy switched the unit to Heat+DHW in an empty house; the restarted
+    # process then had to run out the 30 min minimum on
+    writes, actuator, metrics = _stop_while_away(mode=mode)
+    assert writes == []
+    assert actuator.fallback is None and actuator.vacation_hold == "shutdown"
+    assert _count(metrics, "climate_actuator_vacation_fallbacks", reason="shutdown") == 1
+    assert _count(metrics, "climate_actuator_fallbacks", reason="shutdown") == 0
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"rooms": {"bedroom": 11.0, "hall_kitchen": 16.0, "office_t": 16.0}},  # below the guard
+        {"rooms": None},  # the guard cannot be proven
+        {"ready_in_h": 40.0},  # inside the look-ahead: the return is near
+        {"vacation": replace(VS, hold_at_shutdown=False)},  # the rollback
+    ],
+)
+def test_a_stop_while_away_still_writes_the_safe_state_when_it_must(kw):
+    writes, _, metrics = _stop_while_away(**kw)
+    assert ("heishamon_heatmode", HEAT_ON) in writes
+    assert _count(metrics, "climate_actuator_fallbacks", reason="shutdown") == 1
 
 
 def test_an_invalid_window_is_ignored_by_the_actuator():

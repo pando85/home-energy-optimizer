@@ -25,6 +25,8 @@ turns it into a desired state:
   writes nothing but the heartbeat (a write could not be confirmed), a guard override still writes
   ``Heat+DHW``.  No usable room reading keeps the normal fallback, and from
   ``ready_at - lookahead_hours`` on the normal fallback applies again (amendment 2026-12-03).
+  A stop of the process inside that window leaves the unit as it is unless a room is below the
+  guard (``hold_at_shutdown``, amendment 2027-01-02).
 * **Vacation hot water (ADR-0010, amendment 2026-12-03).**  With ``vacation.dhw_switch`` enabled
   the actuator also switches the AppDaemon hot-water control's enable helper **off at Leave** and
   **on at ``ready_at``** (:mod:`.dhw_switch`): edge-triggered, remembered across restarts, never
@@ -525,6 +527,14 @@ class ClimateActuator:
         if now >= w.ready_at - timedelta(hours=v.lookahead_hours):
             return False
         return any(t is not None for t in r.rooms.values())
+
+    def _shutdown_holds(self, r: _Readings, now: datetime) -> bool:
+        """Whether a stop leaves the unit as it is: inside the vacation hold window with no room
+        below the guard (amendment 2027-01-02)."""
+        v = self._vacation
+        if v is None or not v.hold_at_shutdown or not self._vacation_holds(r, "shutdown", now):
+            return False
+        return not self._floor_override(r)
 
     def _room_temperature(self, entity: str, now: datetime) -> float | None:
         """The thermostat's current temperature, or ``None`` when it is missing, unavailable,
@@ -1259,6 +1269,19 @@ class ClimateActuator:
                 now = self._clock.now()
                 r = self._read(now)
                 if r.legacy_on:  # never a second writer
+                    return True
+                if self._shutdown_holds(r, now):
+                    # a redeploy must not heat an empty house: the next process takes over, and the
+                    # watchdog writes the safe state if none does
+                    self.in_control = False
+                    self.fallback = None
+                    self.vacation_hold = "shutdown"
+                    self.holds, self.not_direct_mode = (), False
+                    self.desired = Desired("vacation_hold", "vacation_hold:shutdown", False)
+                    self._count("climate_actuator_vacation_fallbacks", reason="shutdown")
+                    log.info("climate actuator shutdown vacation hold (heat pump left as it is)")
+                    record = self._tick_record(None, r, [], None)
+                    await self._maybe_record(now, record, force=True)
                     return True
                 self._count("climate_actuator_fallbacks", reason="shutdown")
                 ok, writes = await self._drive_safe_state("shutdown", r, now)

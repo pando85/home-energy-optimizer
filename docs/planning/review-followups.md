@@ -42,8 +42,9 @@ history).
   where the floor takes about 2 kW against the compressor's 2.1–2.9 kW minimum — and defrost restarts (~20–25 % of starts)
   are untouched. Run length, kWh/HDD and hall comfort were not reliably measurable from long-term Prometheus (sparse
   frequency and outdoor series). Vacation verified correct: plant left in DHW at Leave (last write Dec 23 14:17:51Z), the
-  DHW switch already_off skip was correct (boolean off throughout), ~1 tank start/day since. Next: watch the Jan 1 recovery
-  warm-up (starts, run lengths, hall at target with the 2 h margin), then compare an occupied week at similar weather; if
+  DHW switch already_off skip was correct (boolean off throughout), ~1 tank start/day since. The Jan 1 recovery
+  warm-up ran in long stretches (about 15 compressor hours with 5 starts across the data gap; hall at target on time not
+  measured). Next: compare an occupied week at similar weather; if
   cycling persists, simulate `min_output_kw` ~2.9 or a floor-absorption recalibration at 32 degC before changing anything.
   Rollback: `min_output_kw: 0` (an override of `climate-mpc.yaml`) and `hold_water_while_running: false`. See
   [heat-pump-controller](../components/heat-pump-controller.md#compressor-cycling-2026-12-17).
@@ -81,3 +82,20 @@ history).
   simplifying later;
   (e) confirm `planned_slots` publishes across the horizon and forces land in cheap windows.
   Rollback: `dhw_control.enabled: false` or `dhw_control.mode: shadow`.
+- **Lost readings during a vacation warm-up (found 2027-01-02, deferred by the owner).** At 2027-01-01 02:28 UTC, 8.5 h
+  before `ready_at`, the room readings were gone and the actuator fell back to the safe state (water 26 degC), which can
+  stall a warm-up (the first vacation ended 1.6 K short in the hall). The 26 was not written only because the
+  direct-mode reading was missing too, so the unit kept 35 degC and the house got warm. Candidate fix: during the
+  recovery hold the last planned water target until Return, then the safe state.
+- **Recovery check jump (found 2027-01-02, deferred by the owner).** Between 2026-12-31 03:00 and 07:00 UTC `t_fast` went
+  from 13.0 to 26.25 h and the margin from 19.0 to 1.75 h while the rooms barely changed. Cause unknown; compare the
+  inputs of those decisions (forecast, state estimate). Run `hack/climate_vacation_followup.py` for the second vacation
+  (Leave 2026-12-23 15:00, Return 2027-01-01 13:00 UTC, gap 2027-01-01 02:10 to 17:24 UTC) with it: not run yet.
+- **Battery below its floor after the outage (2027-01-01).** The first reading after the data gap was 11 % state of charge,
+  below the 20 % floor; back at 20 % within about 40 min. When and why it dropped is not known.
+- **Home Assistant memory (2027-01-02).** Killed at its 2 GiB limit at 07:15 UTC, 11 h after its start; at least seven
+  restarts from 12-24 to 01-01 with unknown cause. Limit raised to 4 GiB (homelab #5031). Check whether its memory keeps
+  growing and whether the restarts stopped; the cause is not found.
+- **Vacation stop hold (`climate_shadow.vacation.hold_at_shutdown`, 2027-01-02).** At the next deploy or restart during a
+  vacation, more than 48 h before `ready_at`: no heat-mode write by the stop and a `vacation_hold: shutdown` record. Inside
+  the last 48 h a restart still writes `Heat+DHW`, so avoid deploys then.

@@ -1384,6 +1384,7 @@ _VACATION_KEYS = (
     "guard_c",
     "ready_margin_minutes",
     "lookahead_hours",
+    "hold_at_shutdown",
     "max_days",
     "return_penalty_factor",
     "model",
@@ -1625,6 +1626,9 @@ def _parse_vacation(raw: Mapping[str, Any]) -> VacationSettings:
         guard_c=guard,
         ready_margin_minutes=margin,
         lookahead_hours=lookahead,
+        hold_at_shutdown=_bool(
+            raw.get("hold_at_shutdown", d.hold_at_shutdown), f"{name}.hold_at_shutdown"
+        ),
         max_days=max_days,
         return_penalty_factor=factor,
         recovery_factor=recovery,

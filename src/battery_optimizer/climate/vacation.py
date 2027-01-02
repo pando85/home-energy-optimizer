@@ -97,6 +97,9 @@ class VacationSettings:
     ready_margin_minutes: int = 120
     #: A decision plans to the return once ``ready_at`` is this close.
     lookahead_hours: int = 48
+    #: A stop of the service before the look-ahead leaves the heat pump as it is instead of writing
+    #: the safe heating state (amendment 2027-01-02); a room below the guard still gets it.
+    hold_at_shutdown: bool = True
     #: A longer window is invalid (a typo in a year, not a vacation).
     max_days: int = 60
     #: The comfort penalty of the slots from ``ready_at`` to the Return is this many times the
