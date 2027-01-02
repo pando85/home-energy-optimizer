@@ -1615,7 +1615,8 @@ mode) **once**, then writes nothing until a valid plan returns; the heartbeat co
 confirmed. The worst case is extra kWh, never no heating. After a restart the climate shadow decides its current
 boundary again at once (record flagged `redecision`, never scored twice) and the safe state holds until it has that
 plan. A stop (SIGTERM) in `live` cancels the actuator task and attempts the safe state, bounded by
-`shutdown_timeout_s`, before the HA session closes. The homelab `climate_optimizer_watchdog` repeats the safe state
+`shutdown_timeout_s`, before the HA session closes (not in the vacation hold window: the unit is left as it is,
+`climate_shadow.vacation.hold_at_shutdown`). The homelab `climate_optimizer_watchdog` repeats the safe state
 if the heartbeat is older than 10 min while the select is `live`.
 
 **A restarting Home Assistant is held, not a fallback** ([ADR-0009 amendment 2026-11-20](adr/0009-live-climate-control.md#amendment-2026-11-20-quiet-thermostats-restarting-home-assistant-and-the-water-hysteresis)).
@@ -1708,6 +1709,9 @@ The owner sets **Leave** and **Return** (`climate_shadow.vacation`, two `input_d
   back; during the 2026-11-29 outage the safe state was attempted 1223 times), and a room below the guard still
   forces `Heat+DHW`. No usable room reading, and any fallback from `ready_at - lookahead_hours` on, is the normal
   safe state (with the restart grace for an unavailable mode sensor). From `ready_at` the normal floors apply.
+  A stop of the service inside the hold window writes nothing (`hold_at_shutdown`, recorded as vacation hold
+  `shutdown`) unless a room is below the guard or none can be read; the watchdog writes the safe state if the
+  service stays down for 10 min.
 - **Hot-water switch** (`climate_shadow.vacation.dhw_switch`, [ADR-0010 amendment 2026-12-03](adr/0010-vacation-mode.md#amendment-2026-12-03-hot-water-switch)).
   The actuator switches the AppDaemon hot-water control's enable helper (`input_boolean.appdaemon_dhw_enable`)
   **off at Leave** and **on at `ready_at`** (or, after `dhw_switch.debounce_minutes`, 30 by default, on a cancel, a rejected window or a start moved into the future; a later Return with the same Leave keeps it off until the new `ready_at`, and a window valid again with the same Leave within the debounce changes nothing), independent of the

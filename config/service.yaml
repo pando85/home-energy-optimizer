@@ -497,6 +497,11 @@ climate_shadow:
     guard_c: 12.0
     ready_margin_minutes: 120
     lookahead_hours: 48
+    # A stop of the service (a deploy) before the look-ahead leaves the heat pump as it is instead of
+    # writing the safe heating state, which heats the empty house (ADR-0010 amendment 2027-01-02). A
+    # room below guard_c still gets the safe state; the homelab watchdog covers a service that stays
+    # down. false: always the safe state.
+    hold_at_shutdown: true
     max_days: 60
     # The comfort penalty of the slots from ready_at to Return is this many times the normal one
     # (soft: never infeasible): a shortfall at the return is essentially never optimal.
