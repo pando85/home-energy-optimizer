@@ -36,7 +36,7 @@ ADR-0009 and not built. The owner's decisions on the tank target are in
   (`switch.aquarea_force_dhw_mode`, the tank target), the heater, setpoints and cooling stay out of its reach
   ([service](../service.md#live-climate-control-adr-0009)). Since 2026-11-20 (ADR-0009 amendment) a steady thermostat
   reading stays usable while HA is synced (backstop 6 h), a restarting HA is held for 10 min before the safe state
-  is written, and a 1 K flip-flop of the planned water target is not written. Since 0.26.2 a stop of the service far
+  is written, and a 1 K flip-flop of the planned water target is not written. Since 0.26.2 (live 2027-01-02) a stop of the service far
   from the return of a vacation leaves the unit as it is (`climate_shadow.vacation.hold_at_shutdown`,
   [ADR-0010 amendment 2027-01-02](../adr/0010-vacation-mode.md#amendment-2027-01-02-a-stop-while-away)).
 - **Consumers:** the whole-house load that the [battery load forecast](battery-load-forecast.md) learns

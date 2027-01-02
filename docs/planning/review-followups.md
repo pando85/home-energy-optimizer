@@ -96,6 +96,6 @@ history).
 - **Home Assistant memory (2027-01-02).** Killed at its 2 GiB limit at 07:15 UTC, 11 h after its start; at least seven
   restarts from 12-24 to 01-01 with unknown cause. Limit raised to 4 GiB (homelab #5031). Check whether its memory keeps
   growing and whether the restarts stopped; the cause is not found.
-- **Vacation stop hold (`climate_shadow.vacation.hold_at_shutdown`, 2027-01-02).** At the next deploy or restart during a
+- **Vacation stop hold (`climate_shadow.vacation.hold_at_shutdown`, live 2027-01-02, 0.26.2).** At the next deploy or restart during a
   vacation, more than 48 h before `ready_at`: no heat-mode write by the stop and a `vacation_hold: shutdown` record. Inside
   the last 48 h a restart still writes `Heat+DHW`, so avoid deploys then.
