@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.26.2](https://github.com/pando85/home-energy-optimizer/tree/v0.26.2) - 2027-01-02
+
+### Fixed
+
+- climate: Leave the heat pump as it is when stopped on vacation ([83da178](https://github.com/pando85/home-energy-optimizer/commit/83da1787b7122a5ac0afa2e27983a395c8f0c3d4))
+
+### Documentation
+
+- components: Record DHW control deploy 2026-12-29 (ADR-0012, 0.26.1) ([82be057](https://github.com/pando85/home-energy-optimizer/commit/82be057555a30e361a70b1dba804a4b6aaac95e9))
+
+### Chore
+
+- deps: Update pre-commit hook astral-sh/ruff-pre-commit to v0.17.8 ([19eaeca](https://github.com/pando85/home-energy-optimizer/commit/19eaeca293795ae796b059a505d8971cc77886cb))
+
 ## [v0.26.1](https://github.com/pando85/home-energy-optimizer/tree/v0.26.1) - 2026-12-29
 
 ### Fixed
